@@ -6,7 +6,6 @@ import {
   Play, 
   Pause, 
   Download, 
-  Check, 
   Volume2, 
   AlertCircle, 
   Layers, 
@@ -221,7 +220,6 @@ export default function AudioVaultView() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(3.0);
-  const [verifiedSlots, setVerifiedSlots] = useState({});
   const [playerError, setPlayerError] = useState(null);
   const [selectedTelemetry, setSelectedTelemetry] = useState(null);
 
@@ -724,14 +722,6 @@ export default function AudioVaultView() {
     URL.revokeObjectURL(url);
   };
 
-  const toggleGroundTruth = (key) => {
-    const slotKey = `${selectedDeviceId}_${key}`;
-    setVerifiedSlots(prev => ({
-      ...prev,
-      [slotKey]: !prev[slotKey]
-    }));
-  };
-
   return (
     <div className="p-3 sm:p-5 md:p-6 max-w-7xl mx-auto space-y-5 sm:space-y-6 min-w-0">
       <audio 
@@ -1034,13 +1024,12 @@ export default function AudioVaultView() {
                 <th className="py-3 px-5">Timestamp</th>
                 <th className="py-3 px-5">Dominant Pitch</th>
                 <th className="py-3 px-5">AI Classification</th>
-                <th className="py-3 px-5 text-right">Ground Truth</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan="5" className="text-center py-8 text-slate-400">
+                  <td colSpan="4" className="text-center py-8 text-slate-400">
                     Retrieving audio clips for {currentHive?.name || selectedDeviceId}...
                   </td>
                 </tr>
@@ -1048,8 +1037,6 @@ export default function AudioVaultView() {
                 audioSlots.map((slot, idx) => {
                   const isSelected = activeSlotKey === slot.key;
                   const isThisPlaying = isSelected && isPlaying;
-                  const slotKey = `${selectedDeviceId}_${slot.key}`;
-                  const isVerified = verifiedSlots[slotKey];
 
                   return (
                     <tr 
@@ -1090,20 +1077,6 @@ export default function AudioVaultView() {
                             </span>
                           );
                         })()}
-                      </td>
-
-                      <td className="py-3.5 px-5 text-right">
-                        <button
-                          onClick={() => toggleGroundTruth(slot.key)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition border cursor-pointer ${
-                            isVerified
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold'
-                              : 'bg-white hover:bg-slate-50 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {isVerified && <Check className="w-3 h-3 text-emerald-600" />}
-                          <span>{isVerified ? 'Verified' : 'Verify'}</span>
-                        </button>
                       </td>
                     </tr>
                   );
