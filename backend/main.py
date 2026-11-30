@@ -582,7 +582,7 @@ def send_fcm_telemetry_notification(
         if is_queen_absent:
             # Data-only high-priority Android FCM push for Queen Absent ONLY so
             # BeeWareMessagingService always runs even when the app is closed/minimized
-            # and pops up the native NDRRMC screen overlay without opening the app.
+            # and pops up the native Queen Absent Alert screen overlay without opening the app.
             message = messaging.Message(
                 data={
                     "category": "queen_absent",

@@ -36,15 +36,15 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Native Android NDRRMC-style Emergency Alert pop-up strictly for Queen Absent alerts.
+ * Native Android Queen Absent Alert pop-up strictly for Queen Absent alerts.
  *
  * Displays directly on top of the Home screen, other apps, or lock screen WITHOUT
- * launching or opening MainActivity (the BeeWare app). Loops `res/raw/ndrrmc_alert.mp3`
+ * launching or opening MainActivity (the BeeWare app). Loops `res/raw/queen_absent_alert.mp3`
  * on the Android ALARM audio stream and vibrates continuously until dismissed.
  */
 object QueenAbsentEmergencyOverlay {
     private const val TAG = "BeeWareEmergency"
-    private const val EMERGENCY_CHANNEL_ID = "beeware_queen_absent_emergency_v1"
+    private const val EMERGENCY_CHANNEL_ID = "beeware_queen_absent_alert_v2"
     private const val SILENT_COMPANION_CHANNEL_ID = "beeware_queen_absent_active_status_v1"
     const val EMERGENCY_NOTIF_ID = 911001
     private const val DEDUP_WINDOW_MS = 20_000L
@@ -89,7 +89,7 @@ object QueenAbsentEmergencyOverlay {
             if (canDrawOverlays(appContext)) {
                 showSystemOverlay(appContext, title, body)
                 // Use SystemUI's privileged alarm notification with FLAG_INSISTENT so
-                // ndrrmc_alert.mp3 loops continuously at full alarm volume and is NEVER
+                // queen_absent_alert.mp3 loops continuously at full alarm volume and is NEVER
                 // muted by Android 15–17 background AudioHardening. Tapping OK on the
                 // overlay cancels this exact notification ID and silences the siren instantly.
                 postLoopingAlarmNotification(appContext, title, body, includeFullScreenIntent = false)
@@ -163,7 +163,7 @@ object QueenAbsentEmergencyOverlay {
             wm.addView(cardContainer, params)
             overlayView = cardContainer
             isShowing = true
-            Log.i(TAG, "Displayed native NDRRMC Queen Absent overlay directly on screen without opening app.")
+            Log.i(TAG, "Displayed native Queen Absent Alert overlay directly on screen without opening app.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to attach system overlay, falling back to full-screen notification: ${e.message}")
             postLoopingAlarmNotification(context, title, body, includeFullScreenIntent = true)
@@ -185,7 +185,7 @@ object QueenAbsentEmergencyOverlay {
     fun startLoopingAlarmSound(context: Context) {
         stopLoopingAlarmSound()
         try {
-            val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.ndrrmc_alert}")
+            val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.queen_absent_alert}")
             val player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -199,9 +199,9 @@ object QueenAbsentEmergencyOverlay {
                 start()
             }
             mediaPlayer = player
-            Log.i(TAG, "Started looping ndrrmc_alert.mp3 on USAGE_ALARM.")
+            Log.i(TAG, "Started looping queen_absent_alert.mp3 on USAGE_ALARM.")
         } catch (e: Exception) {
-            Log.e(TAG, "Error playing ndrrmc_alert.mp3: ${e.message}")
+            Log.e(TAG, "Error playing queen_absent_alert.mp3: ${e.message}")
         }
     }
 
@@ -271,7 +271,7 @@ object QueenAbsentEmergencyOverlay {
                     "Queen Absent Active Alarm",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Companion status notification while NDRRMC emergency alarm is active"
+                    description = "Companion status notification while Queen Absent Alert alarm is active"
                     setSound(null, null)
                     enableVibration(false)
                     enableLights(true)
@@ -302,7 +302,7 @@ object QueenAbsentEmergencyOverlay {
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(body)
-                .setSubText("EMERGENCY ALERT")
+                .setSubText("Queen Absent Alert")
                 .setColor(Color.parseColor("#D32F2F"))
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -333,7 +333,7 @@ object QueenAbsentEmergencyOverlay {
     ) {
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.ndrrmc_alert}")
+            val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.queen_absent_alert}")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val audioAttrs = AudioAttributes.Builder()
@@ -342,10 +342,10 @@ object QueenAbsentEmergencyOverlay {
                     .build()
                 val channel = NotificationChannel(
                     EMERGENCY_CHANNEL_ID,
-                    "Queen Absent Emergency Alert",
+                    "Queen Absent Alert",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Continuous NDRRMC-style emergency siren when a queen bee is absent"
+                    description = "Continuous alarm siren when a queen bee is absent"
                     setSound(soundUri, audioAttrs)
                     enableVibration(true)
                     vibrationPattern = this@QueenAbsentEmergencyOverlay.vibrationPattern
@@ -378,7 +378,7 @@ object QueenAbsentEmergencyOverlay {
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(body)
-                .setSubText("EMERGENCY ALERT")
+                .setSubText("Queen Absent Alert")
                 .setColor(Color.parseColor("#D32F2F"))
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -415,9 +415,9 @@ object QueenAbsentEmergencyOverlay {
             val notification = builder.build()
             notification.flags = notification.flags or Notification.FLAG_INSISTENT
             nm.notify(EMERGENCY_NOTIF_ID, notification)
-            Log.i(TAG, "Posted looping SystemUI alarm notification (ndrrmc_alert.mp3, fullScreenIntent=$includeFullScreenIntent).")
+            Log.i(TAG, "Posted looping SystemUI Queen Absent Alert notification (queen_absent_alert.mp3, fullScreenIntent=$includeFullScreenIntent).")
         } catch (e: Exception) {
-            Log.e(TAG, "Emergency alarm notification error: ${e.message}")
+            Log.e(TAG, "Queen Absent Alert notification error: ${e.message}")
         }
     }
 
@@ -431,7 +431,7 @@ object QueenAbsentEmergencyOverlay {
     }
 
     /**
-     * Builds the native NDRRMC-style Emergency Alert pop-up card shared by both the
+     * Builds the native Queen Absent Alert pop-up card shared by both the
      * system overlay (`TYPE_APPLICATION_OVERLAY`) and the lock-screen fallback Activity.
      */
     fun buildEmergencyPopupView(
@@ -470,7 +470,7 @@ object QueenAbsentEmergencyOverlay {
             clipToOutline = true
         }
 
-        // Red NDRRMC header banner
+        // Red Queen Absent Alert header banner
         val headerBg = GradientDrawable().apply {
             setColor(Color.parseColor("#D32F2F"))
             cornerRadii = floatArrayOf(
@@ -508,7 +508,7 @@ object QueenAbsentEmergencyOverlay {
         }
 
         val headerTitle = TextView(context).apply {
-            text = "EMERGENCY ALERT"
+            text = "QUEEN ABSENT ALERT"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = Typeface.DEFAULT_BOLD

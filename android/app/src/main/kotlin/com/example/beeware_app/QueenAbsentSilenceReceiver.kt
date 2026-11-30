@@ -5,9 +5,9 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * BroadcastReceiver that silences the looping NDRRMC Queen Absent alarm and closes
+ * BroadcastReceiver that silences the looping Queen Absent Alert alarm and closes
  * the floating overlay when the user taps "Dismiss / Silence Alarm" or swipes
- * the companion notification in the Android notification shade.
+ * the notification in the Android notification shade.
  */
 class QueenAbsentSilenceReceiver : BroadcastReceiver() {
     companion object {

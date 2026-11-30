@@ -38,8 +38,8 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     final category = (message.data['category'] ?? '').toString().toLowerCase();
     final queenStatus = (message.data['queenStatus'] ?? '').toString().toLowerCase();
     final combined = '$category $queenStatus $title $body'.toLowerCase();
-    // On Android, native BeeWareMessagingService already displays the NDRRMC
-    // screen overlay + looping siren for Queen Absent without opening the app.
+    // On Android, native BeeWareMessagingService already displays the Queen Absent Alert
+    // screen overlay + looping siren without opening the app.
     if (!kIsWeb &&
         Platform.isAndroid &&
         (category == 'queen_absent' ||

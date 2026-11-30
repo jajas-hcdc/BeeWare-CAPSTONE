@@ -26,11 +26,11 @@ class NotificationService {
   static const String channelDescription =
       'High-priority alerts and buzz notifications for your bee hives';
 
-  // Dedicated NDRRMC-style emergency alarm channel exclusively for Queen Absent alerts
-  static const String queenAbsentChannelId = 'beeware_queen_absent_emergency_v1';
-  static const String queenAbsentChannelName = 'Queen Absent Emergency Alert';
+  // Dedicated alarm channel exclusively for Queen Absent alerts
+  static const String queenAbsentChannelId = 'beeware_queen_absent_alert_v2';
+  static const String queenAbsentChannelName = 'Queen Absent Alert';
   static const String queenAbsentChannelDescription =
-      'Continuous NDRRMC-style emergency siren when a queen bee is absent';
+      'Continuous alarm siren when a queen bee is absent';
   static const String _silenceAlarmActionId = 'silence_queen_absent_alarm';
   static const int _androidFlagInsistent = 4; // Android Notification.FLAG_INSISTENT
   static const MethodChannel _emergencyChannel =
@@ -124,7 +124,7 @@ class NotificationService {
 
         await androidImplementation.createNotificationChannel(channel);
 
-        // Dedicated NDRRMC-style Emergency Alarm channel (Queen Absent ONLY)
+        // Dedicated Queen Absent Alert alarm channel (Queen Absent ONLY)
         final AndroidNotificationChannel queenAbsentChannel = AndroidNotificationChannel(
           queenAbsentChannelId,
           queenAbsentChannelName,
@@ -132,7 +132,7 @@ class NotificationService {
           importance: Importance.max,
           bypassDnd: true,
           playSound: true,
-          sound: const RawResourceAndroidNotificationSound('ndrrmc_alert'),
+          sound: const RawResourceAndroidNotificationSound('queen_absent_alert'),
           audioAttributesUsage: AudioAttributesUsage.alarm,
           enableVibration: true,
           vibrationPattern: _queenAbsentVibrationPattern,
@@ -396,8 +396,8 @@ class NotificationService {
     final String notifTag = 'beeware_alert_${deviceKey}_$category';
     final bool isQueenAbsentEmergency = category == 'queen_absent';
 
-    // On Android, Queen Absent triggers our native NDRRMC-style screen overlay
-    // + looping ndrrmc_alert.mp3 alarm directly over the Home screen / any app
+    // On Android, Queen Absent triggers our native Queen Absent Alert screen overlay
+    // + looping queen_absent_alert.mp3 alarm directly over the Home screen / any app
     // WITHOUT opening or popping up the BeeWare app itself.
     if (isQueenAbsentEmergency && canShowSystemPush && !kIsWeb && Platform.isAndroid) {
       try {
@@ -406,7 +406,7 @@ class NotificationService {
           'body': body,
         });
         debugPrint(
-          '🚨 [BeeWare] Native NDRRMC Queen Absent screen overlay triggered ($deviceKey): "$title" - "$body"',
+          '🚨 [BeeWare] Native Queen Absent Alert screen overlay triggered ($deviceKey): "$title" - "$body"',
         );
         return;
       } catch (e) {
@@ -427,14 +427,14 @@ class NotificationService {
               importance: Importance.max,
               priority: Priority.max,
               channelBypassDnd: true,
-              ticker: 'EMERGENCY ALERT: Queen Bee Absent',
-              subText: 'EMERGENCY ALERT',
+              ticker: 'Queen Absent Alert',
+              subText: 'Queen Absent Alert',
               tag: notifTag,
               icon: '@mipmap/ic_launcher',
               color: const Color(0xFFD32F2F),
               colorized: true,
               playSound: true,
-              sound: const RawResourceAndroidNotificationSound('ndrrmc_alert'),
+              sound: const RawResourceAndroidNotificationSound('queen_absent_alert'),
               audioAttributesUsage: AudioAttributesUsage.alarm,
               enableVibration: true,
               vibrationPattern: _queenAbsentVibrationPattern,
@@ -460,7 +460,7 @@ class NotificationService {
               styleInformation: BigTextStyleInformation(
                 body,
                 contentTitle: title,
-                summaryText: 'BeeWare Emergency Alert',
+                summaryText: 'Queen Absent Alert',
               ),
             )
           : AndroidNotificationDetails(
@@ -503,7 +503,7 @@ class NotificationService {
         );
         debugPrint(
           isQueenAbsentEmergency
-              ? '🚨 [BeeWare] NDRRMC-style Queen Absent emergency alarm posted ($deviceKey): "$title" - "$body"'
+              ? '🚨 [BeeWare] Queen Absent Alert alarm posted ($deviceKey): "$title" - "$body"'
               : '🔔 [BeeWare] Pop-up notification posted ($deviceKey / $category): "$title" - "$body"',
         );
       } catch (e) {
@@ -525,7 +525,7 @@ class NotificationService {
     }
   }
 
-  /// Displays a prominent NDRRMC-style Emergency Alert pop-up directly on screen
+  /// Displays a prominent Queen Absent Alert pop-up directly on screen
   /// for Queen Absent notifications, allowing the user to immediately acknowledge
   /// and silence the continuously looping alarm sound.
   void _showQueenAbsentEmergencyDialog({
@@ -587,7 +587,7 @@ class NotificationService {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // NDRRMC-style red Emergency Alert header
+                // Red Queen Absent Alert header
                 Container(
                   color: const Color(0xFFD32F2F),
                   padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
@@ -611,7 +611,7 @@ class NotificationService {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text(
-                              'EMERGENCY ALERT',
+                              'QUEEN ABSENT ALERT',
                               style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 16,

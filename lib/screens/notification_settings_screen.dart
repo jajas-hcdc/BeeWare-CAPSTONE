@@ -180,7 +180,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Emergency Screen Pop-Up',
+                              'Queen Absent Alert Pop-Up',
                               style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w800,
@@ -189,7 +189,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                             ),
                             SizedBox(height: 2),
                             Text(
-                              'Show NDRRMC-style Queen Absent alarm on screen without opening app',
+                              'Show Queen Absent Alert alarm on screen without opening app',
                               style: TextStyle(fontSize: 11, color: Colors.black54),
                             ),
                           ],

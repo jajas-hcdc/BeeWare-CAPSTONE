@@ -11,7 +11,7 @@ import java.lang.ref.WeakReference
  * fallback pop-up for Queen Absent alerts when SYSTEM_ALERT_WINDOW is not yet granted.
  *
  * Uses `Theme.Translucent.NoTitleBar`, `taskAffinity=""`, and `excludeFromRecents="true"`
- * so ONLY the floating NDRRMC emergency card appears—never MainActivity / the BeeWare app.
+ * so ONLY the floating Queen Absent Alert card appears—never MainActivity / the BeeWare app.
  */
 class EmergencyAlertActivity : Activity() {
     companion object {
@@ -62,7 +62,7 @@ class EmergencyAlertActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        // Require explicit acknowledgement via OK • SILENCE ALARM button (NDRRMC style)
+        // Require explicit acknowledgement via OK • SILENCE ALARM button
     }
 
     override fun onDestroy() {

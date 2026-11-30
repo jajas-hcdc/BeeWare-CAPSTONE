@@ -54,7 +54,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Standalone translucent NDRRMC-style pop-up for lock-screen / fallback Queen Absent alarm (never opens MainActivity) -->
+        <!-- Standalone translucent Queen Absent Alert pop-up for lock-screen / fallback (never opens MainActivity) -->
         <activity
             android:name=".EmergencyAlertActivity"
             android:exported="false"

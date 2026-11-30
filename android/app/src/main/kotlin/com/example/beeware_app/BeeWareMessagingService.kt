@@ -6,8 +6,8 @@ import com.google.firebase.messaging.RemoteMessage
 import io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingService
 
 /**
- * Custom FirebaseMessagingService that intercepts Queen Absent emergency push alerts
- * natively so the NDRRMC-style floating pop-up and looping siren trigger IMMEDIATELY
+ * Custom FirebaseMessagingService that intercepts Queen Absent push alerts natively
+ * so the Queen Absent Alert floating pop-up and looping siren trigger IMMEDIATELY
  * directly on the screen even when the BeeWare app is minimized or completely closed—
  * WITHOUT opening the BeeWare app.
  *
@@ -63,7 +63,7 @@ class BeeWareMessagingService : FlutterFirebaseMessagingService() {
             val displayTitle = if (title.isNotBlank()) title else "🚨 CRITICAL ALERT: Queen Bee Absent!"
             val displayBody = if (body.isNotBlank()) body else "Queen absence detected in hive telemetry. Inspect brood frames immediately."
 
-            Log.i(TAG, "Intercepted Queen Absent FCM push -> triggering native NDRRMC screen overlay without opening app.")
+            Log.i(TAG, "Intercepted Queen Absent FCM push -> triggering native Queen Absent Alert screen overlay without opening app.")
             QueenAbsentEmergencyOverlay.show(
                 context = applicationContext,
                 title = displayTitle,
