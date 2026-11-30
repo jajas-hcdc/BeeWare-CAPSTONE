@@ -31,6 +31,9 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Remove Windows-only Gradle Java path on Linux runner
+        run: sed -i '/^org\.gradle\.java\.home=/d' android/gradle.properties
+
       - name: Build Android Release APK
         run: flutter build apk --release
 
