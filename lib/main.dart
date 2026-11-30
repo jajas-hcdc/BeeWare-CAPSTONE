@@ -226,10 +226,11 @@ class _MainNavigationState extends State<MainNavigation> {
     // Start HTTP polling for live ESP32 SQLite telemetry (30s interval to conserve data & battery)
     BackendService().startTelemetryPolling(interval: const Duration(seconds: 30));
 
-    // Clear any stale MaterialBanner
+    // Clear any stale MaterialBanner & prompt alert permissions on fresh install/update
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)?.hideCurrentMaterialBanner();
+        _checkAndPromptAlertPermissionsOnInstallOrUpdate();
       }
     });
 
@@ -268,6 +269,109 @@ class _MainNavigationState extends State<MainNavigation> {
     _pageController.dispose();
     _msgOpenedSub?.cancel();
     super.dispose();
+  }
+
+  Future<void> _checkAndPromptAlertPermissionsOnInstallOrUpdate() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      // Wait briefly so Android's system notification dialog finishes cleanly first
+      await Future.delayed(const Duration(milliseconds: 900));
+      if (!mounted) return;
+
+      // Ensure Android 13+ notification permission is requested
+      await NotificationService().requestNotificationPermission();
+
+      // Check if "Display over other apps" is already granted
+      final canDraw = await NotificationService().canDrawEmergencyOverlay();
+      if (canDraw || !mounted) return;
+
+      // Trigger once per fresh install or APK update (using Android PackageInfo.lastUpdateTime)
+      final lastUpdateMs = await NotificationService().getAppLastUpdateTime();
+      final prefs = await SharedPreferences.getInstance();
+      final lastPromptedMs = prefs.getInt('beeware_overlay_prompt_last_update_ms') ?? -1;
+      if (lastUpdateMs > 0 && lastPromptedMs == lastUpdateMs) return;
+
+      await prefs.setInt('beeware_overlay_prompt_last_update_ms', lastUpdateMs);
+      if (!mounted) return;
+
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogCtx) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: const BorderSide(color: Colors.black, width: 1.6),
+          ),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFEBEE),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFD32F2F), width: 1.2),
+                ),
+                child: const Icon(
+                  Icons.campaign_rounded,
+                  color: Color(0xFFD32F2F),
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Enable Queen Absent Alert Pop-Up',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                    color: Colors.black,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: const Text(
+            'Allow "Display over other apps" for BeeWare so critical Queen Absent Alerts automatically pop up on your screen with the alarm siren—even when the app is closed.',
+            style: TextStyle(
+              fontSize: 13.5,
+              color: Colors.black87,
+              height: 1.4,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx),
+              child: const Text(
+                'Later',
+                style: TextStyle(color: Colors.black54, fontWeight: FontWeight.w700),
+              ),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryYellow,
+                foregroundColor: Colors.black,
+                elevation: 0,
+                side: const BorderSide(color: Colors.black, width: 1.2),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: () {
+                Navigator.pop(dialogCtx);
+                NotificationService().requestEmergencyOverlayPermission();
+              },
+              child: const Text(
+                'Allow Now',
+                style: TextStyle(fontWeight: FontWeight.w900),
+              ),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      debugPrint('Permission prompt skipped: $e');
+    }
   }
 
   void _navigateToHive(String? hiveId) {

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import '../services/app_update_service.dart';
 import '../services/auth_service.dart';
 import '../services/user_profile_service.dart';
 import '../theme/app_theme.dart';
@@ -165,7 +166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 10),
 
-            // 4. Language (placed above About BeeWare)
+            // 4. Language
             _settingsTile(
               context: context,
               icon: Icons.language,
@@ -175,7 +176,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 10),
 
-            // 5. About BeeWare
+            // 5. Check for Updates (below Language)
+            _settingsTile(
+              context: context,
+              icon: Icons.system_update_outlined,
+              title: 'Check for Updates',
+              trailingText: 'v${AppUpdateService.currentVersion}',
+              onTap: () => _showCheckForUpdatesDialog(context),
+            ),
+            const SizedBox(height: 10),
+
+            // 6. About BeeWare
             _settingsTile(
               context: context,
               icon: Icons.info_outline,
@@ -316,6 +327,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  void _showCheckForUpdatesDialog(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            return _CheckForUpdatesDialogContent(
+              onClose: () => Navigator.of(dialogCtx).pop(),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _settingsTile({
     required BuildContext context,
     required IconData icon,
@@ -354,6 +381,288 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(width: 6),
             ],
             const Icon(Icons.chevron_right, color: Colors.black, size: 22),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CheckForUpdatesDialogContent extends StatefulWidget {
+  final VoidCallback onClose;
+
+  const _CheckForUpdatesDialogContent({required this.onClose});
+
+  @override
+  State<_CheckForUpdatesDialogContent> createState() =>
+      _CheckForUpdatesDialogContentState();
+}
+
+class _CheckForUpdatesDialogContentState
+    extends State<_CheckForUpdatesDialogContent> {
+  bool _isChecking = true;
+  AppUpdateCheckResult? _result;
+
+  @override
+  void initState() {
+    super.initState();
+    _runCheck();
+  }
+
+  Future<void> _runCheck() async {
+    setState(() {
+      _isChecking = true;
+      _result = null;
+    });
+    final res = await AppUpdateService.checkForUpdates();
+    if (mounted) {
+      setState(() {
+        _isChecking = false;
+        _result = res;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final res = _result;
+
+    return Dialog(
+      backgroundColor: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Colors.black, width: 1.6),
+      ),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: _isChecking
+                        ? const Color(0xFFFFF9C4)
+                        : (res?.isError == true
+                            ? const Color(0xFFFFEBEE)
+                            : (res?.hasUpdate == true
+                                ? const Color(0xFFFFF3E0)
+                                : const Color(0xFFE8F5E9))),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.black, width: 1.1),
+                  ),
+                  child: Icon(
+                    _isChecking
+                        ? Icons.sync_rounded
+                        : (res?.isError == true
+                            ? Icons.wifi_off_rounded
+                            : (res?.hasUpdate == true
+                                ? Icons.system_update_rounded
+                                : Icons.check_circle_outline_rounded)),
+                    color: _isChecking
+                        ? Colors.black
+                        : (res?.isError == true
+                            ? const Color(0xFFD32F2F)
+                            : (res?.hasUpdate == true
+                                ? const Color(0xFFE65100)
+                                : const Color(0xFF2E7D32))),
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _isChecking
+                            ? 'Checking for Updates'
+                            : (res?.isError == true
+                                ? 'Update Check Failed'
+                                : (res?.hasUpdate == true
+                                    ? 'Update Available!'
+                                    : "You're Up to Date")),
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.black,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Installed version: v${AppUpdateService.currentVersion}',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.black54,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+
+            if (_isChecking) ...[
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Column(
+                  children: [
+                    CircularProgressIndicator(
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.black),
+                      strokeWidth: 2.6,
+                    ),
+                    SizedBox(height: 12),
+                    Text(
+                      'Checking BeeWare release server...',
+                      style: TextStyle(fontSize: 12.5, color: Colors.black54),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (res != null && res.isError) ...[
+              Text(
+                res.errorMessage ?? 'Unable to reach update server.',
+                style: const TextStyle(fontSize: 13, color: Colors.black87, height: 1.4),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.black,
+                        side: const BorderSide(color: Colors.black, width: 1.2),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: widget.onClose,
+                      child: const Text('Close', style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryYellow,
+                        foregroundColor: Colors.black,
+                        elevation: 0,
+                        side: const BorderSide(color: Colors.black, width: 1.2),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: _runCheck,
+                      child: const Text('Retry', style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+                ],
+              ),
+            ] else if (res != null && res.hasUpdate) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFDE7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFFFD54F), width: 1.2),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'New version v${res.latestVersion} is ready to download.',
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.black,
+                      ),
+                    ),
+                    if (res.releaseNotes != null && res.releaseNotes!.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        res.releaseNotes!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black87,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.black,
+                        side: const BorderSide(color: Colors.black, width: 1.2),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: widget.onClose,
+                      child: const Text('Later', style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryYellow,
+                        foregroundColor: Colors.black,
+                        elevation: 0,
+                        side: const BorderSide(color: Colors.black, width: 1.2),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: () async {
+                        final url = res.downloadUrl ??
+                            'https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases';
+                        widget.onClose();
+                        await AppUpdateService.openDownloadUrl(url);
+                      },
+                      child: const Text('Download', style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+                ],
+              ),
+            ] else ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F8E9),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFA5D6A7), width: 1.1),
+                ),
+                child: Text(
+                  'BeeWare v${AppUpdateService.currentVersion} is the latest version available.',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF1B5E20),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primaryYellow,
+                  foregroundColor: Colors.black,
+                  elevation: 0,
+                  side: const BorderSide(color: Colors.black, width: 1.2),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                onPressed: widget.onClose,
+                child: const Text('OK', style: TextStyle(fontWeight: FontWeight.w900)),
+              ),
+            ],
           ],
         ),
       ),

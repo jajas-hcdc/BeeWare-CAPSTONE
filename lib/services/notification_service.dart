@@ -46,12 +46,43 @@ class NotificationService {
     }
   }
 
+  Future<int> getAppLastUpdateTime() async {
+    if (_isTesting || kIsWeb || !Platform.isAndroid) return 0;
+    try {
+      final result = await _emergencyChannel.invokeMethod<int>('getLastUpdateTime');
+      return result ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> requestNotificationPermission() async {
+    if (_isTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      final androidImpl = _notificationsPlugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>();
+      await androidImpl?.requestNotificationsPermission();
+    } catch (e) {
+      debugPrint('Error requesting notification permission: $e');
+    }
+  }
+
   Future<void> requestEmergencyOverlayPermission() async {
     if (_isTesting || kIsWeb || !Platform.isAndroid) return;
     try {
       await _emergencyChannel.invokeMethod('requestOverlayPermission');
     } catch (e) {
       debugPrint('Error opening overlay permission settings: $e');
+    }
+  }
+
+  Future<void> openAppOtherPermissions() async {
+    if (_isTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _emergencyChannel.invokeMethod('openAppOtherPermissions');
+    } catch (e) {
+      debugPrint('Error opening app other permissions: $e');
     }
   }
 

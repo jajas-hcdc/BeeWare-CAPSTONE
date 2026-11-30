@@ -70,6 +70,22 @@ class MainActivity : FlutterActivity() {
                     "canDrawOverlays" -> {
                         result.success(QueenAbsentEmergencyOverlay.canDrawOverlays(applicationContext))
                     }
+                    "getLastUpdateTime" -> {
+                        try {
+                            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.getPackageInfo(
+                                    packageName,
+                                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.getPackageInfo(packageName, 0)
+                            }
+                            result.success(pkgInfo.lastUpdateTime)
+                        } catch (_: Exception) {
+                            result.success(0L)
+                        }
+                    }
                     "requestOverlayPermission" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                             !Settings.canDrawOverlays(applicationContext)
@@ -83,6 +99,46 @@ class MainActivity : FlutterActivity() {
                             startActivity(intent)
                         }
                         result.success(true)
+                    }
+                    "openAppOtherPermissions" -> {
+                        try {
+                            // Xiaomi / Redmi / Poco (MIUI / HyperOS) direct "Other permissions" editor
+                            val miuiIntent = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                                putExtra("extra_pkgname", packageName)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(miuiIntent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            try {
+                                val detailsIntent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(detailsIntent)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("OPEN_SETTINGS_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "openExternalUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (!url.isNullOrBlank()) {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("OPEN_URL_FAILED", e.message, null)
+                            }
+                        } else {
+                            result.success(false)
+                        }
                     }
                     else -> result.notImplemented()
                 }

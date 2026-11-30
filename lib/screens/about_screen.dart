@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/app_update_service.dart';
 import '../widgets/honeycomb_scaffold.dart';
 import '../widgets/custom_app_bar.dart';
 
@@ -40,7 +41,7 @@ class AboutBeeWareScreen extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Version 1.0.0.0',
+                'Version ${AppUpdateService.currentVersion}',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,

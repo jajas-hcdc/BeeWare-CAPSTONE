@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
@@ -24,6 +25,8 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -56,6 +59,9 @@ object QueenAbsentEmergencyOverlay {
     private var overlayView: View? = null
 
     @Volatile
+    private var overlayWindowManager: WindowManager? = null
+
+    @Volatile
     private var mediaPlayer: MediaPlayer? = null
 
     @Volatile
@@ -86,19 +92,29 @@ object QueenAbsentEmergencyOverlay {
 
         mainHandler.post {
             wakeScreenBriefly(appContext)
-            if (canDrawOverlays(appContext)) {
-                showSystemOverlay(appContext, title, body)
-                // Use SystemUI's privileged alarm notification with FLAG_INSISTENT so
-                // queen_absent_alert.mp3 loops continuously at full alarm volume and is NEVER
-                // muted by Android 15–17 background AudioHardening. Tapping OK on the
-                // overlay cancels this exact notification ID and silences the siren instantly.
-                postLoopingAlarmNotification(appContext, title, body, includeFullScreenIntent = false)
-            } else {
-                // Fallback when "Display over other apps" is not granted yet:
-                // Post high-priority looping alarm notification with fullScreenIntent
-                // targeting translucent EmergencyAlertActivity (never MainActivity).
-                postLoopingAlarmNotification(appContext, title, body, includeFullScreenIntent = true)
+            val overlayGranted = canDrawOverlays(appContext)
+            var shownOnScreen = false
+
+            if (overlayGranted) {
+                shownOnScreen = showSystemOverlay(appContext, title, body)
+                // If WindowManager overlay couldn't attach (some OEM ROMs restrict background overlays),
+                // directly launch the translucent EmergencyAlertActivity (permitted by SYSTEM_ALERT_WINDOW)
+                // which shows ONLY the floating card—never MainActivity.
+                if (!shownOnScreen) {
+                    shownOnScreen = launchTranslucentAlertActivity(appContext, title, body)
+                }
             }
+
+            // Use SystemUI's privileged alarm notification with FLAG_INSISTENT so
+            // queen_absent_alert.mp3 loops continuously at full alarm volume and is NEVER
+            // muted by Android 15–17 background AudioHardening. Tapping OK on the
+            // overlay cancels this exact notification ID and silences the siren instantly.
+            postLoopingAlarmNotification(
+                context = appContext,
+                title = title,
+                body = body,
+                includeFullScreenIntent = !shownOnScreen
+            )
         }
     }
 
@@ -129,11 +145,27 @@ object QueenAbsentEmergencyOverlay {
         }
     }
 
-    private fun showSystemOverlay(context: Context, title: String, body: String) {
+    private fun showSystemOverlay(context: Context, title: String, body: String): Boolean {
         removeOverlayView(context)
-        try {
-            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val cardContainer = buildEmergencyPopupView(context, title, body) {
+        return try {
+            // Android 11+ requires a visual WindowContext bound to the default display
+            // for TYPE_APPLICATION_OVERLAY (especially strictly enforced on MIUI/HyperOS/OneUI).
+            val overlayContext: Context = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                val defaultDisplay = dm.getDisplay(Display.DEFAULT_DISPLAY)
+                if (defaultDisplay != null) {
+                    context.createDisplayContext(defaultDisplay)
+                        .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+                } else {
+                    context
+                }
+            } else {
+                context
+            }
+
+            val themedContext = ContextThemeWrapper(overlayContext, android.R.style.Theme_DeviceDefault_Light)
+            val wm = overlayContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val cardContainer = buildEmergencyPopupView(themedContext, title, body) {
                 dismiss(context)
             }
 
@@ -144,11 +176,9 @@ object QueenAbsentEmergencyOverlay {
                 WindowManager.LayoutParams.TYPE_PHONE
             }
 
-            @Suppress("DEPRECATION")
             val flags = (WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                     or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                    or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                    or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+                    or WindowManager.LayoutParams.FLAG_DIM_BEHIND)
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -158,27 +188,50 @@ object QueenAbsentEmergencyOverlay {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.CENTER
+                dimAmount = 0.68f
             }
 
             wm.addView(cardContainer, params)
             overlayView = cardContainer
+            overlayWindowManager = wm
             isShowing = true
             Log.i(TAG, "Displayed native Queen Absent Alert overlay directly on screen without opening app.")
+            true
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to attach system overlay, falling back to full-screen notification: ${e.message}")
-            postLoopingAlarmNotification(context, title, body, includeFullScreenIntent = true)
+            Log.e(TAG, "Failed to attach system overlay: ${e.message}")
+            false
+        }
+    }
+
+    private fun launchTranslucentAlertActivity(context: Context, title: String, body: String): Boolean {
+        return try {
+            val intent = Intent(context, EmergencyAlertActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+                putExtra(EmergencyAlertActivity.EXTRA_TITLE, title)
+                putExtra(EmergencyAlertActivity.EXTRA_BODY, body)
+            }
+            context.startActivity(intent)
+            isShowing = true
+            Log.i(TAG, "Launched translucent EmergencyAlertActivity directly over current screen.")
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Unable to launch translucent EmergencyAlertActivity from background: ${e.message}")
+            false
         }
     }
 
     private fun removeOverlayView(context: Context) {
         val view = overlayView ?: return
         try {
-            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val wm = overlayWindowManager ?: (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
             wm.removeViewImmediate(view)
         } catch (e: Exception) {
             Log.w(TAG, "Overlay removeView warning: ${e.message}")
         } finally {
             overlayView = null
+            overlayWindowManager = null
         }
     }
 
