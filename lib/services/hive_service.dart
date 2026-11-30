@@ -374,12 +374,20 @@ class HiveService extends ChangeNotifier {
   }
 
   /// Pairs an active discovered node from the detection phase and adds it to the user's hives
-  void pairDiscoveredNode(HiveData node, {String? customName, String? customNotes}) {
+  void pairDiscoveredNode(
+    HiveData node, {
+    String? customName,
+    String? customLocation,
+    String? customNotes,
+  }) {
     final devId = node.deviceId.trim().toUpperCase();
     _unpairedNodes.remove(devId);
 
     final hiveToAdd = node.copyWith(
       name: (customName != null && customName.trim().isNotEmpty) ? customName.trim() : node.name,
+      location: (customLocation != null && customLocation.trim().isNotEmpty)
+          ? customLocation.trim()
+          : node.location,
       notes: (customNotes != null && customNotes.trim().isNotEmpty) ? customNotes.trim() : node.notes,
     );
 

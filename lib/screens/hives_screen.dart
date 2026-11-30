@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/hive_data.dart';
 import '../services/hive_service.dart';
 import '../services/user_profile_service.dart';
@@ -230,6 +231,8 @@ class _HivesScreenState extends State<HivesScreen> {
               h.acousticStatus.toLowerCase().contains('not detected');
           final displayCondition = isNoBuzz ? 'No Buzz Detected' : h.conditionLabel;
           return h.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+              h.location.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+              h.notes.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               h.conditionLabel.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               displayCondition.toLowerCase().contains(_searchQuery.toLowerCase());
         }).toList();
@@ -432,6 +435,10 @@ class _HivesScreenState extends State<HivesScreen> {
           ),
         );
       },
+      onLongPress: () {
+        HapticFeedback.mediumImpact();
+        _showHiveLocationAndNoteDialog(context, hive);
+      },
       child: Container(
         padding: const EdgeInsets.all(12.0),
         decoration: AppStyles.cardDecoration(borderRadius: BorderRadius.circular(16)),
@@ -511,6 +518,354 @@ class _HivesScreenState extends State<HivesScreen> {
         ),
       ),
     );
+  }
+
+  void _showHiveLocationAndNoteDialog(BuildContext context, HiveData hive) {
+    final locationController = TextEditingController(text: hive.location);
+    final noteController = TextEditingController(text: hive.notes);
+    bool isEditing = false;
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final latestHive = HiveService().getHiveById(hive.id) ?? hive;
+            final displayLocation = latestHive.location.trim();
+            final displayNote = latestHive.notes.trim();
+
+            return Dialog(
+              backgroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: const BorderSide(color: Colors.black, width: 1.6),
+              ),
+              insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Header: Beehive Icon + Name + Device ID + Close
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF9C4),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.black, width: 1.1),
+                          ),
+                          child: const BeehiveIcon(size: 30),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                latestHive.name,
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w900,
+                                  color: Colors.black,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Node ID: ${latestHive.deviceId}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.black54,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, color: Colors.black54, size: 22),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                          onPressed: () => Navigator.pop(dialogCtx),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    if (!isEditing) ...[
+                      // Hive Location Box
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFDE7),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0xFFFFD54F), width: 1.4),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(7),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryYellow,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: Colors.black, width: 1),
+                              ),
+                              child: const Icon(
+                                Icons.location_on_rounded,
+                                color: Colors.black,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'HIVE LOCATION',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.8,
+                                      color: Colors.black54,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    displayLocation.isNotEmpty
+                                        ? displayLocation
+                                        : 'No location set yet',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: displayLocation.isNotEmpty
+                                          ? FontWeight.w800
+                                          : FontWeight.w500,
+                                      fontStyle: displayLocation.isNotEmpty
+                                          ? FontStyle.normal
+                                          : FontStyle.italic,
+                                      color: displayLocation.isNotEmpty
+                                          ? Colors.black
+                                          : Colors.black45,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Note Box (beneath Location)
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFAFAFA),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Colors.black12, width: 1.2),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(7),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: Colors.black26, width: 1),
+                              ),
+                              child: const Icon(
+                                Icons.sticky_note_2_outlined,
+                                color: Colors.black87,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'NOTE',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.8,
+                                      color: Colors.black54,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    displayNote.isNotEmpty ? displayNote : 'No note added yet',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: displayNote.isNotEmpty
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      fontStyle: displayNote.isNotEmpty
+                                          ? FontStyle.normal
+                                          : FontStyle.italic,
+                                      color: displayNote.isNotEmpty
+                                          ? Colors.black87
+                                          : Colors.black45,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+
+                      // Action Buttons
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.black,
+                                side: const BorderSide(color: Colors.black, width: 1.2),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              icon: const Icon(Icons.edit_location_alt_outlined, size: 18),
+                              label: const Text(
+                                'Edit',
+                                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                              ),
+                              onPressed: () {
+                                locationController.text = latestHive.location;
+                                noteController.text = latestHive.notes;
+                                setDialogState(() => isEditing = true);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primaryYellow,
+                                foregroundColor: Colors.black,
+                                elevation: 0,
+                                side: const BorderSide(color: Colors.black, width: 1.2),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              onPressed: () => Navigator.pop(dialogCtx),
+                              child: const Text(
+                                'Close',
+                                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      // Inline Quick-Edit Form for Location & Note
+                      const Text(
+                        'Hive Location',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Colors.black),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: locationController,
+                        style: const TextStyle(fontSize: 13.5, color: Colors.black, fontWeight: FontWeight.w600),
+                        decoration: AppStyles.inputDecoration(
+                          hintText: 'e.g. Row 2, North Orchard - Honea Bee Farm',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Note',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Colors.black),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: noteController,
+                        maxLines: 3,
+                        style: const TextStyle(fontSize: 13.5, color: Colors.black),
+                        decoration: AppStyles.inputDecoration(
+                          hintText: 'Add a note about this hive...',
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.black87,
+                                side: const BorderSide(color: Colors.black45, width: 1.2),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              onPressed: () => setDialogState(() => isEditing = false),
+                              child: const Text(
+                                'Cancel',
+                                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primaryYellow,
+                                foregroundColor: Colors.black,
+                                elevation: 0,
+                                side: const BorderSide(color: Colors.black, width: 1.2),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              onPressed: () {
+                                final updated = latestHive.copyWith(
+                                  location: locationController.text.trim(),
+                                  notes: noteController.text.trim(),
+                                );
+                                HiveService().updateHive(updated);
+                                setDialogState(() => isEditing = false);
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Hive location and note updated!'),
+                                    backgroundColor: Colors.black87,
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                              child: const Text(
+                                'Save',
+                                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    ).whenComplete(() {
+      locationController.dispose();
+      noteController.dispose();
+    });
   }
 
   Widget _buildSignalBars(int bars) {

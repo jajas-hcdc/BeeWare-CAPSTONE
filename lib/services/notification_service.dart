@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../screens/alerts_screen.dart';
@@ -23,6 +25,46 @@ class NotificationService {
   static const String channelName = 'BeeWare Urgent Alerts';
   static const String channelDescription =
       'High-priority alerts and buzz notifications for your bee hives';
+
+  // Dedicated NDRRMC-style emergency alarm channel exclusively for Queen Absent alerts
+  static const String queenAbsentChannelId = 'beeware_queen_absent_emergency_v1';
+  static const String queenAbsentChannelName = 'Queen Absent Emergency Alert';
+  static const String queenAbsentChannelDescription =
+      'Continuous NDRRMC-style emergency siren when a queen bee is absent';
+  static const String _silenceAlarmActionId = 'silence_queen_absent_alarm';
+  static const int _androidFlagInsistent = 4; // Android Notification.FLAG_INSISTENT
+  static const MethodChannel _emergencyChannel =
+      MethodChannel('com.example.beeware_app/emergency_alert');
+
+  Future<bool> canDrawEmergencyOverlay() async {
+    if (_isTesting || kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final result = await _emergencyChannel.invokeMethod<bool>('canDrawOverlays');
+      return result ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> requestEmergencyOverlayPermission() async {
+    if (_isTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _emergencyChannel.invokeMethod('requestOverlayPermission');
+    } catch (e) {
+      debugPrint('Error opening overlay permission settings: $e');
+    }
+  }
+
+  Future<void> dismissEmergencyOverlay() async {
+    if (_isTesting || kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _emergencyChannel.invokeMethod('dismissQueenAbsentOverlay');
+    } catch (_) {}
+  }
+
+  static final Int64List _queenAbsentVibrationPattern = Int64List.fromList(
+    <int>[0, 1000, 300, 500, 300, 500, 500],
+  );
 
   bool get _isTesting => !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
 
@@ -53,12 +95,18 @@ class NotificationService {
       await _notificationsPlugin.initialize(
         settings: initSettings,
         onDidReceiveNotificationResponse: (NotificationResponse response) {
-          debugPrint('📱 [BeeWare] System notification tapped with payload: ${response.payload}');
+          debugPrint('📱 [BeeWare] System notification tapped with payload: ${response.payload} (action: ${response.actionId})');
+          if (response.actionId == _silenceAlarmActionId) {
+            if (response.id != null) {
+              _notificationsPlugin.cancel(id: response.id!);
+            }
+            return;
+          }
           _handleNotificationTap(response.payload);
         },
       );
 
-      // Create Android Notification Channel with Maximum Importance for Pop-up / Heads-Up Banners
+      // Create Android Notification Channels with Maximum Importance
       final androidImplementation = _notificationsPlugin
           .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin>();
@@ -75,6 +123,25 @@ class NotificationService {
         );
 
         await androidImplementation.createNotificationChannel(channel);
+
+        // Dedicated NDRRMC-style Emergency Alarm channel (Queen Absent ONLY)
+        final AndroidNotificationChannel queenAbsentChannel = AndroidNotificationChannel(
+          queenAbsentChannelId,
+          queenAbsentChannelName,
+          description: queenAbsentChannelDescription,
+          importance: Importance.max,
+          bypassDnd: true,
+          playSound: true,
+          sound: const RawResourceAndroidNotificationSound('ndrrmc_alert'),
+          audioAttributesUsage: AudioAttributesUsage.alarm,
+          enableVibration: true,
+          vibrationPattern: _queenAbsentVibrationPattern,
+          enableLights: true,
+          ledColor: const Color(0xFFD32F2F),
+          showBadge: true,
+        );
+
+        await androidImplementation.createNotificationChannel(queenAbsentChannel);
 
         // Request runtime permission on Android 13+ (POST_NOTIFICATIONS)
         final granted = await androidImplementation.requestNotificationsPermission();
@@ -103,6 +170,8 @@ class NotificationService {
   }
 
   OverlayEntry? _activeBannerEntry;
+  bool _isEmergencyDialogShowing = false;
+  DateTime? _lastQueenAbsentNotifiedAt;
 
   /// Tracks the active anomaly notification category shown per device key so
   /// duplicate triggers (e.g. pull-to-refresh, periodic polling, or cloud FCM push
@@ -194,6 +263,7 @@ class NotificationService {
   Future<void> cancelAllSystemNotifications() async {
     if (_isTesting) return;
     try {
+      await dismissEmergencyOverlay();
       await _notificationsPlugin.cancelAll();
     } catch (e) {
       debugPrint('Error cancelling system notifications: $e');
@@ -300,7 +370,19 @@ class NotificationService {
         );
         return;
       }
+      // Deduplicate Render FCM echo for Queen Absent arriving seconds after local alert under hive display name
+      if (category == 'queen_absent' &&
+          _lastQueenAbsentNotifiedAt != null &&
+          now.difference(_lastQueenAbsentNotifiedAt!).inSeconds < 20) {
+        debugPrint(
+          '🔕 [BeeWare] Suppressed duplicate Queen Absent echo ($deviceKey): "$title"',
+        );
+        return;
+      }
       _lastNotifiedByDevice[deviceKey] = (category: category, timestamp: now);
+      if (category == 'queen_absent') {
+        _lastQueenAbsentNotifiedAt = now;
+      }
     }
 
     if (_isTesting) {
@@ -310,34 +392,95 @@ class NotificationService {
       return;
     }
 
+    final int notifId = '${deviceKey}_$category'.hashCode & 0x7FFFFFFF;
+    final String notifTag = 'beeware_alert_${deviceKey}_$category';
+    final bool isQueenAbsentEmergency = category == 'queen_absent';
+
+    // On Android, Queen Absent triggers our native NDRRMC-style screen overlay
+    // + looping ndrrmc_alert.mp3 alarm directly over the Home screen / any app
+    // WITHOUT opening or popping up the BeeWare app itself.
+    if (isQueenAbsentEmergency && canShowSystemPush && !kIsWeb && Platform.isAndroid) {
+      try {
+        await _emergencyChannel.invokeMethod('showQueenAbsentOverlay', <String, dynamic>{
+          'title': title,
+          'body': body,
+        });
+        debugPrint(
+          '🚨 [BeeWare] Native NDRRMC Queen Absent screen overlay triggered ($deviceKey): "$title" - "$body"',
+        );
+        return;
+      } catch (e) {
+        debugPrint('⚠️ [BeeWare] Native overlay channel unavailable, using fallback notification: $e');
+      }
+    }
+
     if (canShowSystemPush) {
       if (!_isInitialized) {
         await initialize();
       }
 
-      // Use a deterministic notification ID per device & category so Android pops up
-      // a heads-up notification whenever a microphone disconnect or new anomaly occurs.
-      final int notifId = '${deviceKey}_$category'.hashCode & 0x7FFFFFFF;
-      final String notifTag = 'beeware_alert_${deviceKey}_$category';
-
-      final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-        channelId,
-        channelName,
-        channelDescription: channelDescription,
-        importance: Importance.max,
-        priority: Priority.high,
-        ticker: 'BeeWare Notification',
-        tag: notifTag,
-        icon: '@mipmap/ic_launcher',
-        playSound: true,
-        enableVibration: true,
-        onlyAlertOnce: false,
-        styleInformation: BigTextStyleInformation(
-          body,
-          contentTitle: title,
-          summaryText: 'BeeWare Smart Apiary',
-        ),
-      );
+      final AndroidNotificationDetails androidDetails = isQueenAbsentEmergency
+          ? AndroidNotificationDetails(
+              queenAbsentChannelId,
+              queenAbsentChannelName,
+              channelDescription: queenAbsentChannelDescription,
+              importance: Importance.max,
+              priority: Priority.max,
+              channelBypassDnd: true,
+              ticker: 'EMERGENCY ALERT: Queen Bee Absent',
+              subText: 'EMERGENCY ALERT',
+              tag: notifTag,
+              icon: '@mipmap/ic_launcher',
+              color: const Color(0xFFD32F2F),
+              colorized: true,
+              playSound: true,
+              sound: const RawResourceAndroidNotificationSound('ndrrmc_alert'),
+              audioAttributesUsage: AudioAttributesUsage.alarm,
+              enableVibration: true,
+              vibrationPattern: _queenAbsentVibrationPattern,
+              enableLights: true,
+              ledColor: const Color(0xFFD32F2F),
+              ledOnMs: 700,
+              ledOffMs: 300,
+              onlyAlertOnce: false,
+              autoCancel: true,
+              // Never set fullScreenIntent targeting MainActivity so the app never pops up
+              fullScreenIntent: false,
+              category: AndroidNotificationCategory.alarm,
+              visibility: NotificationVisibility.public,
+              // Loop siren and vibration continuously until user taps or dismisses
+              additionalFlags: Int32List.fromList(<int>[_androidFlagInsistent]),
+              actions: const <AndroidNotificationAction>[
+                AndroidNotificationAction(
+                  _silenceAlarmActionId,
+                  'Dismiss / Silence Alarm',
+                  cancelNotification: true,
+                ),
+              ],
+              styleInformation: BigTextStyleInformation(
+                body,
+                contentTitle: title,
+                summaryText: 'BeeWare Emergency Alert',
+              ),
+            )
+          : AndroidNotificationDetails(
+              channelId,
+              channelName,
+              channelDescription: channelDescription,
+              importance: Importance.max,
+              priority: Priority.high,
+              ticker: 'BeeWare Notification',
+              tag: notifTag,
+              icon: '@mipmap/ic_launcher',
+              playSound: true,
+              enableVibration: true,
+              onlyAlertOnce: false,
+              styleInformation: BigTextStyleInformation(
+                body,
+                contentTitle: title,
+                summaryText: 'BeeWare Smart Apiary',
+              ),
+            );
 
       const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
         presentAlert: true,
@@ -358,16 +501,267 @@ class NotificationService {
           notificationDetails: notificationDetails,
           payload: payload ?? deviceKey,
         );
-        debugPrint('🔔 [BeeWare] Pop-up notification posted ($deviceKey / $category): "$title" - "$body"');
+        debugPrint(
+          isQueenAbsentEmergency
+              ? '🚨 [BeeWare] NDRRMC-style Queen Absent emergency alarm posted ($deviceKey): "$title" - "$body"'
+              : '🔔 [BeeWare] Pop-up notification posted ($deviceKey / $category): "$title" - "$body"',
+        );
       } catch (e) {
         debugPrint('❌ [BeeWare] Failed to show system notification: $e');
       }
     }
 
-    // Trigger in-app heads-up overlay banner if Alert Notifications are enabled
-    if (canShowInAppBanner) {
+    // Fallback in-app modal for non-Android platforms (iOS/Web) when Queen Absent fires while app is open
+    if (isQueenAbsentEmergency && canShowInAppBanner) {
+      _showQueenAbsentEmergencyDialog(
+        title: title,
+        body: body,
+        notifId: notifId,
+        notifTag: notifTag,
+      );
+    } else if (canShowInAppBanner) {
+      // Trigger standard in-app heads-up overlay banner for non-Queen-Absent alerts
       _showInAppTopBanner(title, body, severity: severity);
     }
+  }
+
+  /// Displays a prominent NDRRMC-style Emergency Alert pop-up directly on screen
+  /// for Queen Absent notifications, allowing the user to immediately acknowledge
+  /// and silence the continuously looping alarm sound.
+  void _showQueenAbsentEmergencyDialog({
+    required String title,
+    required String body,
+    required int notifId,
+    required String notifTag,
+    int attempt = 0,
+  }) {
+    if (_isEmergencyDialogShowing || _isTesting) return;
+
+    final context = rootNavigatorKey.currentContext;
+    if (context == null) {
+      if (attempt < 15) {
+        Future.delayed(const Duration(milliseconds: 250), () {
+          _showQueenAbsentEmergencyDialog(
+            title: title,
+            body: body,
+            notifId: notifId,
+            notifTag: notifTag,
+            attempt: attempt + 1,
+          );
+        });
+      }
+      return;
+    }
+
+    _isEmergencyDialogShowing = true;
+    final now = DateTime.now();
+    final hour12 = now.hour % 12 == 0 ? 12 : now.hour % 12;
+    final amPm = now.hour >= 12 ? 'PM' : 'AM';
+    final timeFormatted =
+        '${hour12.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')} $amPm';
+
+    Future<void> silenceAlarm() async {
+      try {
+        await _notificationsPlugin.cancel(id: notifId, tag: notifTag);
+        await _notificationsPlugin.cancel(id: notifId);
+      } catch (e) {
+        debugPrint('Error silencing Queen Absent alarm: $e');
+      }
+    }
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (dialogContext) {
+        return PopScope(
+          canPop: false,
+          child: Dialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: const BorderSide(color: Color(0xFFD32F2F), width: 2.5),
+            ),
+            insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // NDRRMC-style red Emergency Alert header
+                Container(
+                  color: const Color(0xFFD32F2F),
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.white,
+                          size: 30,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'EMERGENCY ALERT',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 1.1,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'BEEWARE CRITICAL • $timeFormatted',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.92),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // Alert message body
+                Container(
+                  color: Colors.white,
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title.toUpperCase(),
+                        style: const TextStyle(
+                          color: Color(0xFFB71C1C),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        body,
+                        style: const TextStyle(
+                          color: Colors.black87,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          height: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF3F3),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFFFCDD2)),
+                        ),
+                        child: const Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.info_outline, color: Color(0xFFD32F2F), size: 18),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Inspect brood frames promptly for queen presence or emergency queen cells.',
+                                style: TextStyle(
+                                  color: Color(0xFF7F1D1D),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+
+                      // Primary OK / Silence Alarm button
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFD32F2F),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 13),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            elevation: 0,
+                          ),
+                          onPressed: () async {
+                            await silenceAlarm();
+                            if (dialogContext.mounted) {
+                              Navigator.of(dialogContext).pop();
+                            }
+                          },
+                          icon: const Icon(Icons.volume_off_rounded, size: 18),
+                          label: const Text(
+                            'OK • SILENCE ALARM',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w900,
+                              fontSize: 13,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+
+                      // Secondary View Alerts button
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFD32F2F),
+                            side: const BorderSide(color: Color(0xFFD32F2F)),
+                            padding: const EdgeInsets.symmetric(vertical: 11),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: () async {
+                            await silenceAlarm();
+                            if (dialogContext.mounted) {
+                              Navigator.of(dialogContext).pop();
+                            }
+                            _handleNotificationTap('alerts');
+                          },
+                          child: const Text(
+                            'VIEW ALERTS',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ).whenComplete(() {
+      _isEmergencyDialogShowing = false;
+    });
   }
 
   /// Displays a notification when an IoT audio recording occurs (disabled to prevent intrusive prompts on app launch)

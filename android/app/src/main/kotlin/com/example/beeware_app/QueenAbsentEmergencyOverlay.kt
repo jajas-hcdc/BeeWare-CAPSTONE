@@ -1,0 +1,603 @@
+package com.example.beeware_app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Native Android NDRRMC-style Emergency Alert pop-up strictly for Queen Absent alerts.
+ *
+ * Displays directly on top of the Home screen, other apps, or lock screen WITHOUT
+ * launching or opening MainActivity (the BeeWare app). Loops `res/raw/ndrrmc_alert.mp3`
+ * on the Android ALARM audio stream and vibrates continuously until dismissed.
+ */
+object QueenAbsentEmergencyOverlay {
+    private const val TAG = "BeeWareEmergency"
+    private const val EMERGENCY_CHANNEL_ID = "beeware_queen_absent_emergency_v1"
+    private const val SILENT_COMPANION_CHANNEL_ID = "beeware_queen_absent_active_status_v1"
+    const val EMERGENCY_NOTIF_ID = 911001
+    private const val DEDUP_WINDOW_MS = 20_000L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val vibrationPattern = longArrayOf(0, 1000, 300, 500, 300, 500, 500)
+
+    @Volatile
+    private var overlayView: View? = null
+
+    @Volatile
+    private var mediaPlayer: MediaPlayer? = null
+
+    @Volatile
+    private var vibrator: Vibrator? = null
+
+    @Volatile
+    private var lastTriggeredAtMs: Long = 0L
+
+    @Volatile
+    private var isShowing: Boolean = false
+
+    fun canDrawOverlays(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(context)
+        } else {
+            true
+        }
+    }
+
+    fun show(context: Context, title: String, body: String, bypassDedup: Boolean = false) {
+        val appContext = context.applicationContext
+        val now = System.currentTimeMillis()
+        if (!bypassDedup && (isShowing || (now - lastTriggeredAtMs) < DEDUP_WINDOW_MS)) {
+            Log.d(TAG, "Suppressed duplicate Queen Absent emergency overlay within dedup window.")
+            return
+        }
+        lastTriggeredAtMs = now
+
+        mainHandler.post {
+            wakeScreenBriefly(appContext)
+            if (canDrawOverlays(appContext)) {
+                showSystemOverlay(appContext, title, body)
+                // Use SystemUI's privileged alarm notification with FLAG_INSISTENT so
+                // ndrrmc_alert.mp3 loops continuously at full alarm volume and is NEVER
+                // muted by Android 15–17 background AudioHardening. Tapping OK on the
+                // overlay cancels this exact notification ID and silences the siren instantly.
+                postLoopingAlarmNotification(appContext, title, body, includeFullScreenIntent = false)
+            } else {
+                // Fallback when "Display over other apps" is not granted yet:
+                // Post high-priority looping alarm notification with fullScreenIntent
+                // targeting translucent EmergencyAlertActivity (never MainActivity).
+                postLoopingAlarmNotification(appContext, title, body, includeFullScreenIntent = true)
+            }
+        }
+    }
+
+    fun dismiss(context: Context) {
+        val appContext = context.applicationContext
+        mainHandler.post {
+            isShowing = false
+            stopLoopingAlarmSound()
+            stopLoopingVibration()
+            removeOverlayView(appContext)
+            cancelEmergencyNotifications(appContext)
+            EmergencyAlertActivity.finishIfRunning()
+            Log.d(TAG, "Queen Absent emergency alert dismissed and silenced.")
+        }
+    }
+
+    private fun wakeScreenBriefly(context: Context) {
+        try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            @Suppress("DEPRECATION")
+            val wakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "BeeWare:QueenAbsentEmergencyWake"
+            )
+            wakeLock.acquire(5_000L)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to acquire wake lock: ${e.message}")
+        }
+    }
+
+    private fun showSystemOverlay(context: Context, title: String, body: String) {
+        removeOverlayView(context)
+        try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val cardContainer = buildEmergencyPopupView(context, title, body) {
+                dismiss(context)
+            }
+
+            val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            @Suppress("DEPRECATION")
+            val flags = (WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    or WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                windowType,
+                flags,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.CENTER
+            }
+
+            wm.addView(cardContainer, params)
+            overlayView = cardContainer
+            isShowing = true
+            Log.i(TAG, "Displayed native NDRRMC Queen Absent overlay directly on screen without opening app.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to attach system overlay, falling back to full-screen notification: ${e.message}")
+            postLoopingAlarmNotification(context, title, body, includeFullScreenIntent = true)
+        }
+    }
+
+    private fun removeOverlayView(context: Context) {
+        val view = overlayView ?: return
+        try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.removeViewImmediate(view)
+        } catch (e: Exception) {
+            Log.w(TAG, "Overlay removeView warning: ${e.message}")
+        } finally {
+            overlayView = null
+        }
+    }
+
+    fun startLoopingAlarmSound(context: Context) {
+        stopLoopingAlarmSound()
+        try {
+            val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.ndrrmc_alert}")
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                setDataSource(context, soundUri)
+                isLooping = true
+                prepare()
+                start()
+            }
+            mediaPlayer = player
+            Log.i(TAG, "Started looping ndrrmc_alert.mp3 on USAGE_ALARM.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error playing ndrrmc_alert.mp3: ${e.message}")
+        }
+    }
+
+    fun stopLoopingAlarmSound() {
+        try {
+            mediaPlayer?.let {
+                if (it.isPlaying) {
+                    it.stop()
+                }
+                it.release()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping MediaPlayer: ${e.message}")
+        } finally {
+            mediaPlayer = null
+        }
+    }
+
+    fun startLoopingVibration(context: Context) {
+        stopLoopingVibration()
+        try {
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            vibrator = vib
+            if (vib != null && vib.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val effect = VibrationEffect.createWaveform(vibrationPattern, 0)
+                    val attrs = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_ALARM)
+                        .build()
+                    vib.vibrate(effect, attrs)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = VibrationEffect.createWaveform(vibrationPattern, 0)
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vib.vibrate(vibrationPattern, 0)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error starting vibration: ${e.message}")
+        }
+    }
+
+    fun stopLoopingVibration() {
+        try {
+            vibrator?.cancel()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping vibration: ${e.message}")
+        } finally {
+            vibrator = null
+        }
+    }
+
+    private fun postSilentCompanionNotification(context: Context, title: String, body: String) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    SILENT_COMPANION_CHANNEL_ID,
+                    "Queen Absent Active Alarm",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Companion status notification while NDRRMC emergency alarm is active"
+                    setSound(null, null)
+                    enableVibration(false)
+                    enableLights(true)
+                    lightColor = Color.parseColor("#D32F2F")
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                nm.createNotificationChannel(channel)
+            }
+
+            val silenceIntent = Intent(context, QueenAbsentSilenceReceiver::class.java).apply {
+                action = QueenAbsentSilenceReceiver.ACTION_SILENCE
+            }
+            val silencePendingIntent = PendingIntent.getBroadcast(
+                context,
+                EMERGENCY_NOTIF_ID,
+                silenceIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, SILENT_COMPANION_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+
+            val notification = builder
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSubText("EMERGENCY ALERT")
+                .setColor(Color.parseColor("#D32F2F"))
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setDeleteIntent(silencePendingIntent)
+                .setContentIntent(silencePendingIntent)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "Dismiss / Silence Alarm",
+                        silencePendingIntent
+                    ).build()
+                )
+                .build()
+
+            nm.notify(EMERGENCY_NOTIF_ID, notification)
+        } catch (e: Exception) {
+            Log.w(TAG, "Companion notification error: ${e.message}")
+        }
+    }
+
+    private fun postLoopingAlarmNotification(
+        context: Context,
+        title: String,
+        body: String,
+        includeFullScreenIntent: Boolean
+    ) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val soundUri = Uri.parse("android.resource://${context.packageName}/${R.raw.ndrrmc_alert}")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = NotificationChannel(
+                    EMERGENCY_CHANNEL_ID,
+                    "Queen Absent Emergency Alert",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Continuous NDRRMC-style emergency siren when a queen bee is absent"
+                    setSound(soundUri, audioAttrs)
+                    enableVibration(true)
+                    vibrationPattern = this@QueenAbsentEmergencyOverlay.vibrationPattern
+                    enableLights(true)
+                    lightColor = Color.parseColor("#D32F2F")
+                    setBypassDnd(true)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                nm.createNotificationChannel(channel)
+            }
+
+            val silenceIntent = Intent(context, QueenAbsentSilenceReceiver::class.java).apply {
+                action = QueenAbsentSilenceReceiver.ACTION_SILENCE
+            }
+            val silencePendingIntent = PendingIntent.getBroadcast(
+                context,
+                EMERGENCY_NOTIF_ID,
+                silenceIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, EMERGENCY_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+
+            builder
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSubText("EMERGENCY ALERT")
+                .setColor(Color.parseColor("#D32F2F"))
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setDeleteIntent(silencePendingIntent)
+                .setAutoCancel(true)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "Dismiss / Silence Alarm",
+                        silencePendingIntent
+                    ).build()
+                )
+
+            if (includeFullScreenIntent) {
+                val fullScreenIntent = Intent(context, EmergencyAlertActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EmergencyAlertActivity.EXTRA_TITLE, title)
+                    putExtra(EmergencyAlertActivity.EXTRA_BODY, body)
+                }
+                val fullScreenPendingIntent = PendingIntent.getActivity(
+                    context,
+                    EMERGENCY_NOTIF_ID + 1,
+                    fullScreenIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder
+                    .setFullScreenIntent(fullScreenPendingIntent, true)
+                    .setContentIntent(fullScreenPendingIntent)
+            } else {
+                builder.setContentIntent(silencePendingIntent)
+            }
+
+            val notification = builder.build()
+            notification.flags = notification.flags or Notification.FLAG_INSISTENT
+            nm.notify(EMERGENCY_NOTIF_ID, notification)
+            Log.i(TAG, "Posted looping SystemUI alarm notification (ndrrmc_alert.mp3, fullScreenIntent=$includeFullScreenIntent).")
+        } catch (e: Exception) {
+            Log.e(TAG, "Emergency alarm notification error: ${e.message}")
+        }
+    }
+
+    private fun cancelEmergencyNotifications(context: Context) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(EMERGENCY_NOTIF_ID)
+        } catch (e: Exception) {
+            Log.w(TAG, "Cancel notification error: ${e.message}")
+        }
+    }
+
+    /**
+     * Builds the native NDRRMC-style Emergency Alert pop-up card shared by both the
+     * system overlay (`TYPE_APPLICATION_OVERLAY`) and the lock-screen fallback Activity.
+     */
+    fun buildEmergencyPopupView(
+        context: Context,
+        title: String,
+        body: String,
+        onDismiss: () -> Unit
+    ): View {
+        fun dp(value: Int): Int = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            context.resources.displayMetrics
+        ).toInt()
+
+        val timeText = SimpleDateFormat("hh:mm a", Locale.US).format(Date())
+
+        // Dimmed backdrop covering screen while keeping Home screen / current app visible behind
+        val rootScrim = FrameLayout(context).apply {
+            setBackgroundColor(Color.parseColor("#B8000000"))
+            setPadding(dp(20), dp(32), dp(20), dp(32))
+            isClickable = true
+            isFocusable = true
+        }
+
+        // Bold red-bordered rounded white emergency alert card
+        val cardBg = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(3), Color.parseColor("#D32F2F"))
+        }
+
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg
+            elevation = dp(12).toFloat()
+            clipToOutline = true
+        }
+
+        // Red NDRRMC header banner
+        val headerBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#D32F2F"))
+            cornerRadii = floatArrayOf(
+                dp(15).toFloat(), dp(15).toFloat(),
+                dp(15).toFloat(), dp(15).toFloat(),
+                0f, 0f, 0f, 0f
+            )
+        }
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = headerBg
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val iconCircleBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#38FFFFFF"))
+        }
+        val iconBadge = TextView(context).apply {
+            text = "⚠"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            gravity = Gravity.CENTER
+            background = iconCircleBg
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                marginEnd = dp(12)
+            }
+        }
+
+        val headerTextCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val headerTitle = TextView(context).apply {
+            text = "EMERGENCY ALERT"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+        }
+
+        val headerSubtitle = TextView(context).apply {
+            text = "BEEWARE CRITICAL  •  $timeText"
+            setTextColor(Color.parseColor("#FDECEC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(2), 0, 0)
+        }
+
+        headerTextCol.addView(headerTitle)
+        headerTextCol.addView(headerSubtitle)
+        headerRow.addView(iconBadge)
+        headerRow.addView(headerTextCol)
+        card.addView(headerRow)
+
+        // Body content container
+        val contentCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(20))
+        }
+
+        val alertTitleView = TextView(context).apply {
+            text = title.uppercase(Locale.US)
+            setTextColor(Color.parseColor("#B71C1C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+
+        val alertBodyView = TextView(context).apply {
+            text = body
+            setTextColor(Color.parseColor("#1F2937"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setLineSpacing(dp(4).toFloat(), 1.0f)
+            setPadding(0, dp(10), 0, dp(14))
+        }
+
+        // Action tip box
+        val tipBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#FFF3F3"))
+            cornerRadius = dp(10).toFloat()
+            setStroke(dp(1), Color.parseColor("#FFCDD2"))
+        }
+        val tipView = TextView(context).apply {
+            text = "Inspect brood frames promptly for queen presence or emergency queen cells."
+            setTextColor(Color.parseColor("#7F1D1D"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            background = tipBg
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        // Primary OK • SILENCE ALARM button
+        val btnBg = GradientDrawable().apply {
+            setColor(Color.parseColor("#D32F2F"))
+            cornerRadius = dp(12).toFloat()
+        }
+        val dismissBtn = Button(context).apply {
+            text = "OK  •  SILENCE ALARM"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = true
+            background = btnBg
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(18)
+            }
+            setOnClickListener { onDismiss() }
+        }
+
+        contentCol.addView(alertTitleView)
+        contentCol.addView(alertBodyView)
+        contentCol.addView(tipView)
+        contentCol.addView(dismissBtn)
+        card.addView(contentCol)
+
+        val cardParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        )
+        rootScrim.addView(card, cardParams)
+        return rootScrim
+    }
+}

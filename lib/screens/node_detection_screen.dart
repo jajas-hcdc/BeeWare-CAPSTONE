@@ -63,6 +63,7 @@ class _NodeDetectionScreenState extends State<NodeDetectionScreen>
 
   void _showPairDialog(HiveData node) {
     final nameController = TextEditingController(text: node.name);
+    final locationController = TextEditingController(text: node.location);
     final notesController = TextEditingController(text: node.notes);
 
     showDialog(
@@ -92,59 +93,83 @@ class _NodeDetectionScreenState extends State<NodeDetectionScreen>
             ),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Assign a friendly name and notes for this hive before adding it to your apiary.',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
-            ),
-            const SizedBox(height: 14),
-            const Text(
-              'Hive Name',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: nameController,
-              decoration: InputDecoration(
-                hintText: 'e.g. Hive 1 - North Orchard',
-                filled: true,
-                fillColor: const Color(0xFFFFFDE7),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: Colors.black, width: 1.2),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: Colors.black, width: 1.8),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Assign a friendly name, location, and notes for this hive before adding it to your apiary.',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+              const SizedBox(height: 14),
+              const Text(
+                'Hive Name',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: nameController,
+                decoration: InputDecoration(
+                  hintText: 'e.g. Hive 1 - North Orchard',
+                  filled: true,
+                  fillColor: const Color(0xFFFFFDE7),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Colors.black, width: 1.2),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Colors.black, width: 1.8),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Notes (Optional)',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
-            ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: notesController,
-              decoration: InputDecoration(
-                hintText: 'e.g. Main colony, new queen introduced',
-                filled: true,
-                fillColor: const Color(0xFFFFFDE7),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: Colors.black, width: 1.2),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: Colors.black, width: 1.8),
+              const SizedBox(height: 12),
+              const Text(
+                'Location (Optional)',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: locationController,
+                decoration: InputDecoration(
+                  hintText: 'e.g. Row 2, Shaded Mango Tree Area',
+                  filled: true,
+                  fillColor: const Color(0xFFFFFDE7),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Colors.black, width: 1.2),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Colors.black, width: 1.8),
+                  ),
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              const Text(
+                'Notes (Optional)',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: notesController,
+                decoration: InputDecoration(
+                  hintText: 'e.g. Main colony, new queen introduced',
+                  filled: true,
+                  fillColor: const Color(0xFFFFFDE7),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Colors.black, width: 1.2),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: Colors.black, width: 1.8),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -162,9 +187,10 @@ class _NodeDetectionScreenState extends State<NodeDetectionScreen>
             ),
             onPressed: () {
               final customName = nameController.text.trim();
+              final customLocation = locationController.text.trim();
               final customNotes = notesController.text.trim();
               Navigator.pop(ctx);
-              _completePairing(node, customName, customNotes);
+              _completePairing(node, customName, customLocation, customNotes);
             },
             child: const Text('Pair & Add Hive', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
@@ -172,14 +198,21 @@ class _NodeDetectionScreenState extends State<NodeDetectionScreen>
       ),
     ).whenComplete(() {
       nameController.dispose();
+      locationController.dispose();
       notesController.dispose();
     });
   }
 
-  void _completePairing(HiveData node, String customName, String customNotes) {
+  void _completePairing(
+    HiveData node,
+    String customName,
+    String customLocation,
+    String customNotes,
+  ) {
     HiveService().pairDiscoveredNode(
       node,
       customName: customName.isNotEmpty ? customName : node.name,
+      customLocation: customLocation.isNotEmpty ? customLocation : node.location,
       customNotes: customNotes.isNotEmpty ? customNotes : node.notes,
     );
 

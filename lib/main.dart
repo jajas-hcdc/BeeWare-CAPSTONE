@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models/hive_data.dart';
@@ -33,6 +35,18 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (message.notification == null && message.data.isNotEmpty) {
     final title = (message.data['title'] ?? '🐝 BeeWare Alert').toString();
     final body = (message.data['message'] ?? 'Anomaly detected in hive telemetry.').toString();
+    final category = (message.data['category'] ?? '').toString().toLowerCase();
+    final queenStatus = (message.data['queenStatus'] ?? '').toString().toLowerCase();
+    final combined = '$category $queenStatus $title $body'.toLowerCase();
+    // On Android, native BeeWareMessagingService already displays the NDRRMC
+    // screen overlay + looping siren for Queen Absent without opening the app.
+    if (!kIsWeb &&
+        Platform.isAndroid &&
+        (category == 'queen_absent' ||
+            combined.contains('absent') ||
+            combined.contains('queenless'))) {
+      return;
+    }
     final dataTemp = double.tryParse((message.data['temperature'] ?? '').toString());
     final dataHum = double.tryParse((message.data['humidity'] ?? '').toString().replaceAll('%', '').trim());
     if (title.toLowerCase().contains('low temp') && dataTemp != null && dataTemp > 25.0) {

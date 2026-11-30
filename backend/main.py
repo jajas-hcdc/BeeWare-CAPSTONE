@@ -579,43 +579,78 @@ def send_fcm_telemetry_notification(
 
         _last_anomaly_pushed[device_id] = {"key": anomaly_key, "time": now_ts}
 
-        message = messaging.Message(
-            notification=messaging.Notification(
-                title=title,
-                body=body,
-            ),
-            data={
-                "deviceId": str(device_id),
-                "hiveId": str(device_id),
-                "temperature": f"{temp:.1f}",
-                "humidity": f"{hum:.0f}",
-                "frequency": str(frequency),
-                "batteryLevel": f"{battery}%",
-                "severity": str(severity),
-                "audioFile": str(filename or ""),
-                "click_action": "FLUTTER_NOTIFICATION_CLICK",
-            },
-            topic="environment_alerts",
-            android=messaging.AndroidConfig(
-                priority="high",
-                collapse_key=f"beeware_alert_{device_id}",
-                notification=messaging.AndroidNotification(
-                    channel_id="beeware_urgent_alerts",
-                    tag=f"beeware_alert_{device_id}",
+        if is_queen_absent:
+            # Data-only high-priority Android FCM push for Queen Absent ONLY so
+            # BeeWareMessagingService always runs even when the app is closed/minimized
+            # and pops up the native NDRRMC screen overlay without opening the app.
+            message = messaging.Message(
+                data={
+                    "category": "queen_absent",
+                    "title": str(title),
+                    "message": str(body),
+                    "deviceId": str(device_id),
+                    "hiveId": str(device_id),
+                    "queenStatus": "Queen Absent",
+                    "temperature": f"{temp:.1f}",
+                    "humidity": f"{hum:.0f}",
+                    "frequency": str(frequency),
+                    "batteryLevel": f"{battery}%",
+                    "severity": str(severity),
+                    "audioFile": str(filename or ""),
+                },
+                topic="environment_alerts",
+                android=messaging.AndroidConfig(
                     priority="high",
-                    default_sound=True,
-                    default_vibrate_timings=True,
+                    collapse_key=f"beeware_queen_absent_{device_id}",
                 ),
-            ),
-            apns=messaging.APNSConfig(
-                payload=messaging.APNSPayload(
-                    aps=messaging.Aps(
-                        sound="default",
-                        badge=1,
+                apns=messaging.APNSConfig(
+                    payload=messaging.APNSPayload(
+                        aps=messaging.Aps(
+                            alert=messaging.ApsAlert(title=title, body=body),
+                            sound="default",
+                            badge=1,
+                        )
                     )
-                )
-            ),
-        )
+                ),
+            )
+        else:
+            message = messaging.Message(
+                notification=messaging.Notification(
+                    title=title,
+                    body=body,
+                ),
+                data={
+                    "deviceId": str(device_id),
+                    "hiveId": str(device_id),
+                    "temperature": f"{temp:.1f}",
+                    "humidity": f"{hum:.0f}",
+                    "frequency": str(frequency),
+                    "batteryLevel": f"{battery}%",
+                    "severity": str(severity),
+                    "audioFile": str(filename or ""),
+                    "click_action": "FLUTTER_NOTIFICATION_CLICK",
+                },
+                topic="environment_alerts",
+                android=messaging.AndroidConfig(
+                    priority="high",
+                    collapse_key=f"beeware_alert_{device_id}",
+                    notification=messaging.AndroidNotification(
+                        channel_id="beeware_urgent_alerts",
+                        tag=f"beeware_alert_{device_id}",
+                        priority="high",
+                        default_sound=True,
+                        default_vibrate_timings=True,
+                    ),
+                ),
+                apns=messaging.APNSConfig(
+                    payload=messaging.APNSPayload(
+                        aps=messaging.Aps(
+                            sound="default",
+                            badge=1,
+                        )
+                    )
+                ),
+            )
 
         response = messaging.send(message)
         print(f"📲 [FCM PUSH SENT TO PHONE] {title} -> (Message ID: {response})")
@@ -825,38 +860,67 @@ async def send_alert_notification(
         try:
             initialize_firebase()
             if firebase_admin._apps:
-                msg = messaging.Message(
-                    notification=messaging.Notification(
-                        title=title,
-                        body=message_body,
-                    ),
-                    data={
-                        "hiveId": str(request.hive_id),
-                        "queenStatus": str(request.queen_status),
-                        "severity": str(severity),
-                        "click_action": "FLUTTER_NOTIFICATION_CLICK",
-                    },
-                    topic="environment_alerts",
-                    android=messaging.AndroidConfig(
-                        priority="high",
-                        collapse_key=f"beeware_alert_{request.hive_id}",
-                        notification=messaging.AndroidNotification(
-                            channel_id="beeware_urgent_alerts",
-                            tag=f"beeware_alert_{request.hive_id}",
+                combined_alert_text = f"{request.queen_status} {title} {message_body}".lower()
+                is_queen_absent_alert = "absent" in combined_alert_text or "queenless" in combined_alert_text
+                if is_queen_absent_alert:
+                    msg = messaging.Message(
+                        data={
+                            "category": "queen_absent",
+                            "title": str(title),
+                            "message": str(message_body),
+                            "hiveId": str(request.hive_id),
+                            "deviceId": str(request.hive_id),
+                            "queenStatus": str(request.queen_status),
+                            "severity": str(severity),
+                        },
+                        topic="environment_alerts",
+                        android=messaging.AndroidConfig(
                             priority="high",
-                            default_sound=True,
-                            default_vibrate_timings=True,
+                            collapse_key=f"beeware_queen_absent_{request.hive_id}",
                         ),
-                    ),
-                    apns=messaging.APNSConfig(
-                        payload=messaging.APNSPayload(
-                            aps=messaging.Aps(
-                                sound="default",
-                                badge=1,
+                        apns=messaging.APNSConfig(
+                            payload=messaging.APNSPayload(
+                                aps=messaging.Aps(
+                                    alert=messaging.ApsAlert(title=title, body=message_body),
+                                    sound="default",
+                                    badge=1,
+                                )
                             )
-                        )
-                    ),
-                )
+                        ),
+                    )
+                else:
+                    msg = messaging.Message(
+                        notification=messaging.Notification(
+                            title=title,
+                            body=message_body,
+                        ),
+                        data={
+                            "hiveId": str(request.hive_id),
+                            "queenStatus": str(request.queen_status),
+                            "severity": str(severity),
+                            "click_action": "FLUTTER_NOTIFICATION_CLICK",
+                        },
+                        topic="environment_alerts",
+                        android=messaging.AndroidConfig(
+                            priority="high",
+                            collapse_key=f"beeware_alert_{request.hive_id}",
+                            notification=messaging.AndroidNotification(
+                                channel_id="beeware_urgent_alerts",
+                                tag=f"beeware_alert_{request.hive_id}",
+                                priority="high",
+                                default_sound=True,
+                                default_vibrate_timings=True,
+                            ),
+                        ),
+                        apns=messaging.APNSConfig(
+                            payload=messaging.APNSPayload(
+                                aps=messaging.Aps(
+                                    sound="default",
+                                    badge=1,
+                                )
+                            )
+                        ),
+                    )
                 fcm_id = messaging.send(msg)
                 print(f"📲 [FCM ALERT PUSH SENT] {title} -> {fcm_id}")
         except Exception as exc:

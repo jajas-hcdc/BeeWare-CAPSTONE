@@ -26,7 +26,8 @@ import {
   CheckCircle2,
   Printer,
   ArrowRightLeft,
-  FolderPlus
+  FolderPlus,
+  StickyNote
 } from 'lucide-react';
 import { getNodeWatchdogStatus } from '../utils/heartbeat';
 import { getConditionInfo } from '../utils/condition';
@@ -44,9 +45,9 @@ export default function HivesView() {
   const [selectedLocationFilter, setSelectedLocationFilter] = useState('ALL');
 
   // Yard Rename Modal state
-  const [renameModal, setRenameModal] = useState(null); // { oldLoc: string, newLoc: string }
-  // Reassign Hive Location Modal state
-  const [moveHiveModal, setMoveHiveModal] = useState(null); // { hive: object, newLoc: string }
+  const [renameModal, setRenameModal] = useState(null); // { oldLoc: string, newLoc: string, note: string, initialNote: string, hiveCount: number }
+  // Reassign Hive Location & Note Modal state
+  const [moveHiveModal, setMoveHiveModal] = useState(null); // { hive: object, newLoc: string, notes: string }
   const [moveLocationMode, setMoveLocationMode] = useState('');
 
   // Add Hive form state
@@ -54,6 +55,7 @@ export default function HivesView() {
   const [deviceId, setDeviceId] = useState('BW-013230');
   const [locationSelectMode, setLocationSelectMode] = useState('Toril, Catigan APIARY');
   const [customLocation, setCustomLocation] = useState('');
+  const [hiveNotes, setHiveNotes] = useState('');
 
   // New Yard Quick Modal state
   const [newYardNameInput, setNewYardNameInput] = useState('');
@@ -159,6 +161,7 @@ export default function HivesView() {
       name: hiveName.trim(),
       deviceId: cleanDev,
       location: finalLocation,
+      notes: hiveNotes.trim(),
       conditionLabel: liveTel?.conditionLabel || 'Queen Present',
       healthScore: liveTel?.healthScore || 95,
       temperature: liveTel?.temperature ? `${liveTel.temperature}°C` : '29.2°C',
@@ -173,6 +176,7 @@ export default function HivesView() {
     setIsAddModalOpen(false);
     setHiveName('');
     setCustomLocation('');
+    setHiveNotes('');
   };
 
   const handleCreateNewYardFromFilter = (e) => {
@@ -193,10 +197,18 @@ export default function HivesView() {
 
     const oldLoc = renameModal.oldLoc;
     const cleanNew = renameModal.newLoc.trim();
+    const cleanNote = (renameModal.note || '').trim();
+    const noteChanged = cleanNote !== (renameModal.initialNote || '').trim();
 
     try {
       const targets = hives.filter(h => normalizeLocation(h.location) === oldLoc);
-      const updates = targets.map(h => updateDoc(doc(db, 'hives', h.id), { location: cleanNew }));
+      const updates = targets.map(h => {
+        const payload = { location: cleanNew };
+        if (noteChanged || renameModal.hiveCount === 1) {
+          payload.notes = cleanNote;
+        }
+        return updateDoc(doc(db, 'hives', h.id), payload);
+      });
       await Promise.all(updates);
       setRenameModal(null);
       if (selectedLocationFilter === oldLoc) {
@@ -219,7 +231,8 @@ export default function HivesView() {
 
     try {
       await updateDoc(doc(db, 'hives', moveHiveModal.hive.id), {
-        location: targetLoc
+        location: targetLoc,
+        notes: (moveHiveModal.notes || '').trim(),
       });
       setMoveHiveModal(null);
     } catch (err) {
@@ -319,6 +332,7 @@ export default function HivesView() {
             onClick={() => {
               setLocationSelectMode(allLocations[0] || 'Toril, Catigan APIARY');
               setCustomLocation('');
+              setHiveNotes('');
               setIsAddModalOpen(true);
             }}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs transition shadow-2xs cursor-pointer"
@@ -465,9 +479,18 @@ export default function HivesView() {
                       {isAdmin && (
                         <button
                           type="button"
-                          onClick={() => setRenameModal({ oldLoc: locName, newLoc: locName })}
+                          onClick={() => {
+                            const existingNote = hivesInYard.length === 1 ? (hivesInYard[0].notes || '') : '';
+                            setRenameModal({
+                              oldLoc: locName,
+                              newLoc: locName,
+                              note: existingNote,
+                              initialNote: existingNote,
+                              hiveCount: hivesInYard.length,
+                            });
+                          }}
                           className="text-slate-400 hover:text-slate-700 p-1 rounded hover:bg-slate-100 cursor-pointer transition"
-                          title="Rename this apiary location"
+                          title="Rename location & update placement note"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
@@ -538,13 +561,33 @@ export default function HivesView() {
                     >
                       {/* Top Row: Name, Location, Move Yard & Condition */}
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="min-w-0">
                           <h4 className="font-bold text-slate-900 text-sm group-hover:text-amber-800 transition-colors">
                             {h.name}
                           </h4>
                           <span className="text-[11px] text-slate-400 block font-medium">
                             {locName}
                           </span>
+                          {h.notes && h.notes.trim() ? (
+                            <div className="mt-1.5 flex items-start gap-1.5 text-[11px] text-amber-900 bg-amber-50/70 border border-amber-200/70 rounded-md px-2 py-1">
+                              <StickyNote className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
+                              <span className="leading-snug break-words">{h.notes.trim()}</span>
+                            </div>
+                          ) : isAdmin ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const curLoc = normalizeLocation(h.location);
+                                setMoveLocationMode(curLoc);
+                                setMoveHiveModal({ hive: h, newLoc: curLoc, notes: h.notes || '' });
+                              }}
+                              className="mt-1 inline-flex items-center gap-1 text-[10px] font-medium text-slate-400 hover:text-amber-700 transition cursor-pointer"
+                            >
+                              <StickyNote className="w-3 h-3" />
+                              <span>+ Add placement note</span>
+                            </button>
+                          ) : null}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -555,10 +598,10 @@ export default function HivesView() {
                                 e.stopPropagation();
                                 const curLoc = normalizeLocation(h.location);
                                 setMoveLocationMode(curLoc);
-                                setMoveHiveModal({ hive: h, newLoc: curLoc });
+                                setMoveHiveModal({ hive: h, newLoc: curLoc, notes: h.notes || '' });
                               }}
                               className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-amber-900 bg-slate-50 hover:bg-amber-50 border border-slate-200 hover:border-amber-200 rounded transition cursor-pointer"
-                              title="Reassign this hive to a different apiary location"
+                              title="Update hive location & placement note"
                             >
                               <ArrowRightLeft className="w-2.5 h-2.5 text-amber-600" />
                               <span>Move Location</span>
@@ -713,6 +756,19 @@ export default function HivesView() {
                 )}
               </div>
 
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">
+                  Specific Location Note <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. Row 2, under the mango tree near the north fence"
+                  value={hiveNotes}
+                  onChange={(e) => setHiveNotes(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-slate-900 focus:border-amber-500 focus:outline-none resize-none"
+                />
+              </div>
+
               <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
@@ -813,6 +869,24 @@ export default function HivesView() {
                 </p>
               </div>
 
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">
+                  Specific Placement Note <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="e.g. Row 2, under the shaded mango tree near the west gate"
+                  value={renameModal.note || ''}
+                  onChange={(e) => setRenameModal(prev => ({ ...prev, note: e.target.value }))}
+                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-slate-900 focus:border-amber-500 focus:outline-none resize-none"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  {renameModal.hiveCount === 1
+                    ? 'Saves directly to this hive and syncs with the BeeWare mobile app.'
+                    : 'Leave blank to keep individual hive notes, or enter a note to apply to all hives in this location.'}
+                </p>
+              </div>
+
               <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">
                 <button
                   type="button"
@@ -886,6 +960,22 @@ export default function HivesView() {
                     autoFocus
                   />
                 )}
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">
+                  Specific Placement Note <span className="text-slate-400 font-normal">(Optional)</span>
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="e.g. Row 2, under the mango tree near the east path"
+                  value={moveHiveModal.notes || ''}
+                  onChange={(e) => setMoveHiveModal(prev => ({ ...prev, notes: e.target.value }))}
+                  className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-slate-900 focus:border-amber-500 focus:outline-none resize-none"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Describe the exact spot of this hive. Syncs automatically with long-press in the mobile app.
+                </p>
               </div>
 
               <div className="pt-2 flex justify-end gap-2 border-t border-slate-100">

@@ -16,6 +16,7 @@ class EditHiveScreen extends StatefulWidget {
 
 class _EditHiveScreenState extends State<EditHiveScreen> {
   late TextEditingController _nameController;
+  late TextEditingController _locationController;
   late TextEditingController _notesController;
   bool _isLoading = false;
 
@@ -23,12 +24,14 @@ class _EditHiveScreenState extends State<EditHiveScreen> {
   void initState() {
     super.initState();
     _nameController = TextEditingController(text: widget.hive.name);
+    _locationController = TextEditingController(text: widget.hive.location);
     _notesController = TextEditingController(text: widget.hive.notes);
   }
 
   @override
   void dispose() {
     _nameController.dispose();
+    _locationController.dispose();
     _notesController.dispose();
     super.dispose();
   }
@@ -50,6 +53,7 @@ class _EditHiveScreenState extends State<EditHiveScreen> {
 
     final updatedHive = widget.hive.copyWith(
       name: name,
+      location: _locationController.text.trim(),
       notes: _notesController.text.trim(),
     );
     HiveService().updateHive(updatedHive);
@@ -173,6 +177,20 @@ class _EditHiveScreenState extends State<EditHiveScreen> {
               controller: _nameController,
               style: const TextStyle(fontSize: 14, color: Colors.black, fontWeight: FontWeight.w600),
               decoration: AppStyles.inputDecoration(hintText: 'Hive Name'),
+            ),
+            const SizedBox(height: 16),
+
+            const Text(
+              'Hive Location',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.black),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _locationController,
+              style: const TextStyle(fontSize: 14, color: Colors.black, fontWeight: FontWeight.w500),
+              decoration: AppStyles.inputDecoration(
+                hintText: 'e.g. North Orchard - Row 2, Honea Bee Farm',
+              ),
             ),
             const SizedBox(height: 16),
 

@@ -3,11 +3,14 @@ package com.example.beeware_app
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ContentValues
+import android.content.Intent
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -16,6 +19,7 @@ import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
     private val GALLERY_CHANNEL = "com.example.beeware_app/gallery"
+    private val EMERGENCY_CHANNEL = "com.example.beeware_app/emergency_alert"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,6 +45,46 @@ class MainActivity : FlutterActivity() {
                     }
                 } else {
                     result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, EMERGENCY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "showQueenAbsentOverlay" -> {
+                        val title = call.argument<String>("title")
+                            ?: "CRITICAL ALERT: Queen Bee Absent!"
+                        val body = call.argument<String>("body")
+                            ?: "Queen absence detected in hive telemetry. Inspect brood frames immediately."
+                        QueenAbsentEmergencyOverlay.show(
+                            context = applicationContext,
+                            title = title,
+                            body = body
+                        )
+                        result.success(true)
+                    }
+                    "dismissQueenAbsentOverlay" -> {
+                        QueenAbsentEmergencyOverlay.dismiss(applicationContext)
+                        result.success(true)
+                    }
+                    "canDrawOverlays" -> {
+                        result.success(QueenAbsentEmergencyOverlay.canDrawOverlays(applicationContext))
+                    }
+                    "requestOverlayPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                            !Settings.canDrawOverlays(applicationContext)
+                        ) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
                 }
             }
     }

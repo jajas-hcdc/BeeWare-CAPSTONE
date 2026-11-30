@@ -5,6 +5,7 @@ class HiveData {
   final String id;
   final String name;
   final String deviceId;
+  final String location;
   final String notes;
   final String conditionLabel;
   final int confidence;
@@ -48,6 +49,7 @@ class HiveData {
     required this.id,
     required this.name,
     this.deviceId = 'BW-001-A',
+    this.location = '',
     this.notes = 'Main Apiary hive',
     required this.conditionLabel,
     required this.confidence,
@@ -184,6 +186,7 @@ class HiveData {
     String? id,
     String? name,
     String? deviceId,
+    String? location,
     String? notes,
     String? conditionLabel,
     int? confidence,
@@ -224,6 +227,7 @@ class HiveData {
       id: id ?? this.id,
       name: name ?? this.name,
       deviceId: deviceId ?? this.deviceId,
+      location: location ?? this.location,
       notes: notes ?? this.notes,
       conditionLabel: conditionLabel ?? this.conditionLabel,
       confidence: confidence ?? this.confidence,
@@ -393,7 +397,8 @@ class HiveData {
       id: id,
       name: data['name'] ?? 'Hive',
       deviceId: data['deviceId'] ?? 'BW-001',
-      notes: data['notes'] ?? '',
+      location: (data['location'] ?? '').toString(),
+      notes: (data['notes'] ?? '').toString(),
       conditionLabel: condition,
       confidence: (data['confidence'] as num?)?.toInt() ?? (isAcousticZero ? 50 : 90),
       healthScore: parsedHealth,
@@ -472,6 +477,7 @@ class HiveData {
     return {
       'name': name,
       'deviceId': deviceId,
+      'location': location,
       'notes': notes,
       'conditionLabel': conditionLabel,
       'confidence': confidence,
