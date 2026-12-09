@@ -3,7 +3,11 @@ import { ref, onValue, query, limitToLast } from 'firebase/database';
 import { rtdb } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { getNodeWatchdogStatus } from '../utils/heartbeat';
-import { getConditionInfo, getHysteresisConditionInfo } from '../utils/condition';
+import {
+  getConditionInfo,
+  getHysteresisConditionInfo,
+  buildTelemetryEventSummary,
+} from '../utils/condition';
 import {
   ArrowLeft,
   QrCode,
@@ -1278,6 +1282,69 @@ export default function HiveDetailView({ hive, onBack, onShowQr }) {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* 5. Tabular Telemetry & Incident Report */}
+          {syncedHistory.length > 0 && (
+            <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden">
+              <div className="px-5 py-3 border-b border-slate-200 bg-slate-50/60 flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                  Tabular Activity &amp; Incident Report
+                </h3>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Newest First ({syncedHistory.length} records)
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                <table className="w-full text-left text-xs min-w-[680px]">
+                  <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[10px] sticky top-0 z-10">
+                    <tr>
+                      <th className="py-2 px-4">Date &amp; Time</th>
+                      <th className="py-2 px-3">Temp</th>
+                      <th className="py-2 px-3">Humidity</th>
+                      <th className="py-2 px-3">Pitch</th>
+                      <th className="py-2 px-3">Status</th>
+                      <th className="py-2 px-4">Event Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {[...syncedHistory].reverse().slice(0, 40).map((pt, idx) => {
+                      const ev = buildTelemetryEventSummary({
+                        deviceId: deviceId,
+                        recordedDate: pt.date || '',
+                        timestamp: pt.timestamp || '',
+                        temp: pt.temp,
+                        hum: pt.humidity,
+                        freq: pt.pitch,
+                        condition: pt.condition,
+                      });
+                      return (
+                        <tr key={`${pt.epoch || idx}_${idx}`} className="hover:bg-slate-50/60">
+                          <td className="py-2 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                            {pt.date ? `${pt.date} · ` : ''}{pt.timestamp}
+                          </td>
+                          <td className="py-2 px-3 font-mono whitespace-nowrap">
+                            {Number.isFinite(pt.temp) ? `${Number(pt.temp).toFixed(1)}°C` : '--'}
+                          </td>
+                          <td className="py-2 px-3 font-mono whitespace-nowrap">
+                            {Number.isFinite(pt.humidity) ? `${Number(pt.humidity).toFixed(1)}%` : '--'}
+                          </td>
+                          <td className="py-2 px-3 font-mono font-semibold text-purple-700 whitespace-nowrap">
+                            {Number.isFinite(pt.pitch) ? `${Math.round(pt.pitch)} Hz` : '--'}
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap">
+                            <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${ev.condInfo.badgeClass}`}>
+                              {ev.label}
+                            </span>
+                          </td>
+                          <td className="py-2 px-4 text-xs text-slate-700">{ev.summary}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

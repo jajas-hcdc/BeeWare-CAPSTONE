@@ -3,13 +3,18 @@ import { ref, get, onValue } from 'firebase/database';
 import { collection, getDocs, onSnapshot } from 'firebase/firestore';
 import { rtdb, db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
-import { getConditionInfo } from '../utils/condition';
+import {
+  getConditionInfo,
+  getHysteresisConditionInfo,
+  buildTelemetryEventSummary,
+} from '../utils/condition';
 import { 
   FileSpreadsheet, 
   ShieldCheck, 
   Printer, 
   Download, 
-  Check
+  Check,
+  Table2
 } from 'lucide-react';
 
 function normalizeEpochMs(raw) {
@@ -74,6 +79,8 @@ export default function ExportView() {
   const [liveTelemetry, setLiveTelemetry] = useState(null);
   const [historyCountMap, setHistoryCountMap] = useState({});
   const [auditHistoryStats, setAuditHistoryStats] = useState({ count: 0, minFreq: null, maxFreq: null });
+  const [auditHistoryRecords, setAuditHistoryRecords] = useState([]);
+  const [reportFilterMode, setReportFilterMode] = useState('all'); // 'all' | 'incidents'
 
   // 1. Subscribe to registered beehives in Firestore
   useEffect(() => {
@@ -149,18 +156,62 @@ export default function ExportView() {
     const unsubHist = onValue(histRef, (snap) => {
       if (!snap.exists()) {
         setAuditHistoryStats({ count: 0, minFreq: null, maxFreq: null });
+        setAuditHistoryRecords([]);
         return;
       }
       const data = snap.val() || {};
-      const entries = Object.values(data);
+      const entries = Object.entries(data);
       const validFreqs = entries
-        .map(item => parseNumeric(item?.frequency ?? item?.frequency_hz))
+        .map(([, item]) => parseNumeric(item?.frequency ?? item?.frequency_hz))
         .filter(f => f !== null && f > 0);
       setAuditHistoryStats({
         count: entries.length,
         minFreq: validFreqs.length > 0 ? Math.min(...validFreqs) : null,
         maxFreq: validFreqs.length > 0 ? Math.max(...validFreqs) : null,
       });
+
+      const parsedRows = entries
+        .filter(([, item]) => item && typeof item === 'object')
+        .map(([k, item]) => {
+          const epochMs = normalizeEpochMs(item.epoch ?? item.created_at ?? item.createdAt);
+          const freqNum = parseNumeric(item.frequency ?? item.frequency_hz);
+          const tempNum = parseNumeric(item.temperature);
+          const humNum = parseNumeric(item.humidity);
+          const recordedDate = (item.recorded_date && String(item.recorded_date).trim())
+            ? String(item.recorded_date).trim()
+            : (epochMs ? formatManilaDate(epochMs) : '');
+          const timestamp = (item.timestamp && String(item.timestamp).trim())
+            ? String(item.timestamp).trim()
+            : ((item.recorded_time && String(item.recorded_time).trim())
+                ? String(item.recorded_time).trim()
+                : (epochMs ? formatManilaTime(epochMs) : k));
+          const cond = classifyTelemetryCondition(item, freqNum);
+          const eventMeta = buildTelemetryEventSummary({
+            deviceId: (item.deviceId || item.device_id || selectedAuditHive).toString(),
+            recordedDate,
+            timestamp,
+            temp: tempNum,
+            hum: humNum,
+            freq: freqNum,
+            condition: cond,
+          });
+          return {
+            key: k,
+            epochMs,
+            recordedDate,
+            timestamp,
+            temp: tempNum,
+            hum: humNum,
+            freq: freqNum,
+            condition: eventMeta.label,
+            badgeClass: eventMeta.condInfo.badgeClass,
+            isNotableIncident: eventMeta.isNotableIncident,
+            summary: eventMeta.summary,
+          };
+        })
+        .sort((a, b) => b.epochMs - a.epochMs);
+
+      setAuditHistoryRecords(parsedRows);
     });
 
     return () => {
@@ -234,6 +285,7 @@ export default function ExportView() {
         'Humidity (%)',
         'Frequency (Hz)',
         'Queen Condition',
+        'Event Summary',
         'Battery (%)',
         'Power Source',
         'WiFi RSSI (dBm)',
@@ -272,6 +324,17 @@ export default function ExportView() {
           const condition = classifyTelemetryCondition(item, freqNum);
           const dedupeKey = epochMs > 0 ? `ep_${epochMs}` : `key_${key}`;
 
+          const eventSummary = buildTelemetryEventSummary({
+            hiveName: hive.name,
+            deviceId: (item.deviceId || item.device_id || devId).toString(),
+            recordedDate: recordedDate || '',
+            timestamp: timestamp || '',
+            temp: tempNum,
+            hum: humNum,
+            freq: freqNum,
+            condition,
+          }).summary;
+
           const existing = recordMap.get(dedupeKey);
           const merged = {
             sortEpoch: epochMs,
@@ -284,6 +347,7 @@ export default function ExportView() {
             humidity: humNum !== null ? humNum : (existing?.humidity ?? ''),
             frequency: freqNum !== null ? freqNum : (existing?.frequency ?? ''),
             condition: (item.conditionLabel || item.condition) ? condition : (existing?.condition || condition),
+            eventSummary: eventSummary || existing?.eventSummary || '',
             battery: battNum !== null ? battNum : (existing?.battery ?? ''),
             powerSource: item.power_source || existing?.powerSource || '',
             wifiRssi: rssiNum !== null ? rssiNum : (existing?.wifiRssi ?? ''),
@@ -319,6 +383,7 @@ export default function ExportView() {
           r.humidity,
           r.frequency,
           r.condition,
+          r.eventSummary,
           r.battery,
           r.powerSource,
           r.wifiRssi,
@@ -386,10 +451,20 @@ export default function ExportView() {
   const liveEpoch = normalizeEpochMs(liveTelemetry?.epoch ?? liveTelemetry?.created_at);
   const liveDateStr = liveTelemetry?.recorded_date || (liveEpoch ? formatManilaDate(liveEpoch) : 'N/A');
   const liveTimeStr = liveTelemetry?.timestamp || (liveEpoch ? formatManilaTime(liveEpoch) : 'N/A');
-  const liveConditionInfo = getConditionInfo(
+  const liveConditionInfo = getHysteresisConditionInfo(
     liveTelemetry?.conditionLabel || liveTelemetry?.condition,
-    liveFreq
+    liveFreq,
+    auditHistoryRecords,
+    3,
+    liveEpoch
   );
+
+  const visibleReportRows = useMemo(() => {
+    if (reportFilterMode === 'incidents') {
+      return auditHistoryRecords.filter(r => r.isNotableIncident);
+    }
+    return auditHistoryRecords;
+  }, [auditHistoryRecords, reportFilterMode]);
   const liveConfidence = parseNumeric(liveTelemetry?.confidence);
   const liveHealthScore = parseNumeric(liveTelemetry?.healthScore);
   const liveFirmware = liveTelemetry?.firmware_version || '2.0.11';
@@ -566,6 +641,99 @@ export default function ExportView() {
             </button>
           </div>
         </div>
+
+        {/* Live Tabular Activity & Incident Report */}
+        <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Table2 className="w-4 h-4 text-amber-600 shrink-0" />
+              <div>
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                  Tabular Telemetry &amp; Incident Report • {activeAuditHive?.name || selectedAuditHive} ({selectedAuditHive})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Chronological event log with timestamped detection descriptions ({visibleReportRows.length} entries shown)
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setReportFilterMode('all')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                    reportFilterMode === 'all'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Readings ({auditHistoryRecords.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportFilterMode('incidents')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                    reportFilterMode === 'incidents'
+                      ? 'bg-red-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Alerts Only ({auditHistoryRecords.filter(r => r.isNotableIncident).length})
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+            <table className="w-full text-left text-xs min-w-[760px]">
+              <thead className="bg-slate-50/90 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px] sticky top-0 z-10">
+                <tr>
+                  <th className="py-2.5 px-4">Date &amp; Time</th>
+                  <th className="py-2.5 px-3">Temp</th>
+                  <th className="py-2.5 px-3">Humidity</th>
+                  <th className="py-2.5 px-3">Pitch</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-4">Event Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {visibleReportRows.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="text-center py-8 text-slate-400">
+                      No recorded entries match this filter for {selectedAuditHive}.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleReportRows.slice(0, 60).map((row) => (
+                    <tr key={`${row.key}_${row.epochMs}`} className="hover:bg-slate-50/70 transition">
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                        {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                        {row.temp !== null ? `${row.temp.toFixed(1)}°C` : '--'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                        {row.hum !== null ? `${row.hum.toFixed(1)}%` : '--'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-purple-700 whitespace-nowrap">
+                        {row.freq !== null ? `${row.freq} Hz` : '--'}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${row.badgeClass}`}>
+                          {row.condition}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-xs text-slate-700 leading-snug">
+                        {row.summary}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       {/* ================= PRINT-ONLY OFFICIAL INSPECTION AUDIT SHEET ================= */}
@@ -672,6 +840,49 @@ export default function ExportView() {
             {diagnosticSummary}
           </p>
         </div>
+
+        {/* Chronological Tabular Incident Log */}
+        {visibleReportRows.length > 0 && (
+          <div>
+            <h2 className="text-xs font-bold uppercase tracking-wider mb-2 text-slate-800">
+              3. Tabular Telemetry &amp; Incident Report ({visibleReportRows.slice(0, 30).length} Recent Entries)
+            </h2>
+            <table className="w-full text-[11px] border border-slate-300 text-left">
+              <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
+                <tr>
+                  <th className="p-1.5 border-r border-slate-300">Date &amp; Time</th>
+                  <th className="p-1.5 border-r border-slate-300">Temp</th>
+                  <th className="p-1.5 border-r border-slate-300">RH</th>
+                  <th className="p-1.5 border-r border-slate-300">Pitch</th>
+                  <th className="p-1.5 border-r border-slate-300">Status</th>
+                  <th className="p-1.5">Event Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {visibleReportRows.slice(0, 30).map((row) => (
+                  <tr key={`print_${row.key}_${row.epochMs}`}>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.temp !== null ? `${row.temp.toFixed(1)}°C` : '--'}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.hum !== null ? `${row.hum.toFixed(1)}%` : '--'}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.freq !== null ? `${row.freq} Hz` : '--'}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-semibold whitespace-nowrap">
+                      {row.condition}
+                    </td>
+                    <td className="p-1.5">{row.summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {/* Sign-Off Block */}
         <div className="pt-8 grid grid-cols-2 gap-12 text-xs">

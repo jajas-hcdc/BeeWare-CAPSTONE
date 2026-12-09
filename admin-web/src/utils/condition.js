@@ -182,3 +182,79 @@ export function getHysteresisConditionInfo(
     requiredRecoveryCount: calmRequired,
   };
 }
+
+/**
+ * Generates a human-readable incident/activity sentence for tabular reports:
+ * e.g., "On Dec 09, 2026 at 01:46:55 PM, BW-013230 detected Queen Absent (459 Hz, 30.2°C, 90.9% RH)."
+ */
+export function buildTelemetryEventSummary({
+  hiveName,
+  deviceId,
+  recordedDate,
+  timestamp,
+  temp,
+  hum,
+  freq,
+  condition,
+}) {
+  const actor = deviceId || hiveName || 'Device';
+  const datePart = (recordedDate || '').trim();
+  const timePart = (timestamp || '').trim();
+  const when = datePart && timePart
+    ? `On ${datePart} at ${timePart}`
+    : (timePart ? `At ${timePart}` : (datePart ? `On ${datePart}` : 'Recent reading'));
+
+  const freqNum = (freq !== undefined && freq !== null && freq !== '' && Number.isFinite(Number(freq)))
+    ? Math.round(Number(freq))
+    : null;
+  const tempNum = (temp !== undefined && temp !== null && temp !== '' && Number.isFinite(Number(temp)))
+    ? Number(temp)
+    : null;
+  const humNum = (hum !== undefined && hum !== null && hum !== '' && Number.isFinite(Number(hum)))
+    ? Number(hum)
+    : null;
+
+  const condInfo = getConditionInfo(condition, freqNum);
+
+  const metrics = [];
+  if (freqNum !== null) metrics.push(`${freqNum} Hz`);
+  if (tempNum !== null) metrics.push(`${tempNum.toFixed(1)}°C`);
+  if (humNum !== null) metrics.push(`${humNum.toFixed(1)}% RH`);
+  const metricsStr = metrics.length > 0 ? ` (${metrics.join(', ')})` : '';
+
+  const notes = [];
+  if (tempNum !== null && tempNum <= 0) {
+    notes.push('Temperature sensor not detected (0.0°C)');
+  } else if (tempNum !== null && tempNum <= 25.0) {
+    notes.push(`Low Temperature Alert (${tempNum.toFixed(1)}°C <= 25.0°C)`);
+  } else if (tempNum !== null && tempNum >= 85.0) {
+    notes.push(`High Temperature Alert (${tempNum.toFixed(1)}°C >= 85.0°C)`);
+  }
+
+  if (humNum !== null && humNum <= 0) {
+    notes.push('Humidity sensor not detected (0%)');
+  } else if (humNum !== null && humNum >= 85.0) {
+    notes.push(`High Humidity Alert (${humNum.toFixed(1)}% >= 85%)`);
+  }
+
+  let primaryEvent;
+  if (condInfo.label === 'No Buzz Detected') {
+    primaryEvent = freqNum === 0
+      ? `detected No Buzz Detected — Acoustic Signal Not Detected (0 Hz)`
+      : `detected No Buzz Detected (< 80 Hz acoustic threshold)`;
+  } else if (condInfo.label === 'Queen Absent') {
+    primaryEvent = `detected Queen Absent`;
+  } else if (condInfo.label === 'Queen Rejected') {
+    primaryEvent = `detected Queen Rejected agitation`;
+  } else {
+    primaryEvent = `recorded ${condInfo.label}`;
+  }
+
+  const suffix = notes.length > 0 ? ` — ${notes.join('; ')}` : '';
+  return {
+    label: condInfo.label,
+    condInfo,
+    isNotableIncident: condInfo.isAlert || notes.length > 0,
+    summary: `${when}, ${actor} ${primaryEvent}${metricsStr}${suffix}.`,
+  };
+}

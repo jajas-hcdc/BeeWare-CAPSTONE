@@ -20,6 +20,7 @@ class InteractiveHistoryView extends StatefulWidget {
 class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
   int _selectedTimeframe = 0; // 0: 24H, 1: 7D, 2: 30D
   final List<String> _timeframeLabels = ['24 Hours', '7 Days', '30 Days'];
+  bool _showIncidentsOnly = false;
   Timer? _clockTimer;
 
   /// Returns the live version of the hive from HiveService, falling back to widget.hive
@@ -80,6 +81,14 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
     }
   }
 
+  String _formatFullReportDateTime(DateTime dt) {
+    final mon = _shortMonths[dt.month - 1];
+    final hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+    final minStr = dt.minute.toString().padLeft(2, '0');
+    final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+    return '$mon ${dt.day}, ${dt.year} at $hour12:$minStr $ampm';
+  }
+
   /// Synchronized historical dataset combining full-day telemetry history and
   /// Recent Hive Buzz Recordings in chronological order.
   ({
@@ -87,6 +96,7 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
     List<double> hums,
     List<double> acoustics,
     List<String> dates,
+    List<String> reportDates,
   }) get _syncedHistoryData {
     final recordings = AudioService().getCachedRecordings(_liveHive.deviceId);
     final curTemp = double.tryParse(_liveHive.temperature.replaceAll('°C', '').trim());
@@ -99,7 +109,13 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
     final hasAcoustic = _liveHive.acousticHistory.isNotEmpty || curAc != null || recordings.isNotEmpty;
 
     if (!hasTemps && !hasHums && !hasAcoustic) {
-      return (temps: <double>[], hums: <double>[], acoustics: <double>[], dates: <String>[]);
+      return (
+        temps: <double>[],
+        hums: <double>[],
+        acoustics: <double>[],
+        dates: <String>[],
+        reportDates: <String>[],
+      );
     }
 
     var rawTemps = List<double>.from(_liveHive.temperatureHistory);
@@ -206,7 +222,13 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
       ..sort((a, b) => a.dt.compareTo(b.dt));
 
     if (sortedPoints.isEmpty) {
-      return (temps: <double>[], hums: <double>[], acoustics: <double>[], dates: <String>[]);
+      return (
+        temps: <double>[],
+        hums: <double>[],
+        acoustics: <double>[],
+        dates: <String>[],
+        reportDates: <String>[],
+      );
     }
 
     final refEnd = sortedPoints.last.dt;
@@ -223,6 +245,7 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
     final finalHums = <double>[];
     final finalAcoustics = <double>[];
     final finalDates = <String>[];
+    final finalReportDates = <String>[];
 
     if (_selectedTimeframe == 0) {
       // 24 Hours: individual readings across the day (AM to PM)
@@ -234,6 +257,7 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
         finalHums.add(p.h);
         finalAcoustics.add(p.a);
         finalDates.add(_formatDateTimeForTimeframe(p.dt, 0));
+        finalReportDates.add(_formatFullReportDateTime(p.dt));
       }
     } else {
       // 7 Days & 30 Days: group by calendar day into 1 daily average bar per day
@@ -270,6 +294,7 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
         finalHums.add(avgH);
         finalAcoustics.add(avgA);
         finalDates.add(_formatDateTimeForTimeframe(dayPoints.last.dt, _selectedTimeframe));
+        finalReportDates.add(_formatDateTimeForTimeframe(dayPoints.last.dt, _selectedTimeframe));
       }
     }
 
@@ -278,6 +303,7 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
       hums: hasHums ? finalHums : <double>[],
       acoustics: hasAcoustic ? finalAcoustics : <double>[],
       dates: finalDates,
+      reportDates: finalReportDates,
     );
   }
 
@@ -402,6 +428,10 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
 
         // 4. AI Colony Condition Timeline
         _buildTimelineCard(),
+        const SizedBox(height: 16),
+
+        // 5. Tabular Activity & Incident Report
+        _buildTabularReportCard(),
         const SizedBox(height: 24),
       ],
     );
@@ -1222,6 +1252,170 @@ class _InteractiveHistoryViewState extends State<InteractiveHistoryView> {
               );
             }).toList(),
           ),
+        ],
+      ),
+    );
+  }
+
+  // ================= TABULAR ACTIVITY & INCIDENT REPORT CARD =================
+  Widget _buildTabularReportCard() {
+    final synced = _syncedHistoryData;
+    final len = [
+      synced.reportDates.length,
+      synced.temps.length,
+      synced.hums.length,
+      synced.acoustics.length,
+    ].reduce(min);
+
+    final allRows = <({
+      String when,
+      double temp,
+      double hum,
+      int freq,
+      String status,
+      bool isIncident,
+      String summary,
+    })>[];
+
+    for (int i = len - 1; i >= 0; i--) {
+      final freq = synced.acoustics[i].round();
+      final temp = synced.temps[i];
+      final hum = synced.hums[i];
+      final when = synced.reportDates[i];
+      final ev = ExportService.buildEventSummary(
+        deviceId: _liveHive.deviceId,
+        dateLabel: when,
+        temp: temp,
+        hum: hum,
+        freqHz: freq,
+      );
+      allRows.add((
+        when: when,
+        temp: temp,
+        hum: hum,
+        freq: freq,
+        status: ev.status,
+        isIncident: ev.isIncident,
+        summary: ev.summary,
+      ));
+    }
+
+    final displayRows = _showIncidentsOnly
+        ? allRows.where((r) => r.isIncident).toList()
+        : allRows;
+
+    return Container(
+      padding: const EdgeInsets.all(16.0),
+      decoration: AppStyles.cardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Tabular Activity & Incident Report',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Colors.black),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Swipe table horizontally to inspect full summaries',
+                      style: TextStyle(fontSize: 11, color: Colors.black54),
+                    ),
+                  ],
+                ),
+              ),
+              ToggleButtons(
+                isSelected: [!_showIncidentsOnly, _showIncidentsOnly],
+                onPressed: (idx) => setState(() => _showIncidentsOnly = idx == 1),
+                borderRadius: BorderRadius.circular(8),
+                constraints: const BoxConstraints(minHeight: 28, minWidth: 52),
+                selectedColor: Colors.white,
+                fillColor: _showIncidentsOnly ? AppColors.queenAbsentRed : Colors.black87,
+                color: Colors.black87,
+                textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                children: const [
+                  Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: Text('All')),
+                  Padding(padding: EdgeInsets.symmetric(horizontal: 8), child: Text('Alerts')),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (displayRows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(
+                  'No matching telemetry events recorded yet.',
+                  style: TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                headingRowHeight: 36,
+                dataRowMinHeight: 40,
+                dataRowMaxHeight: 62,
+                columnSpacing: 16,
+                headingRowColor: WidgetStateProperty.all(const Color(0xFFF6F6F6)),
+                columns: const [
+                  DataColumn(label: Text('Date & Time', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800))),
+                  DataColumn(label: Text('Temp', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800))),
+                  DataColumn(label: Text('RH', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800))),
+                  DataColumn(label: Text('Pitch', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800))),
+                  DataColumn(label: Text('Status', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800))),
+                  DataColumn(label: Text('Event Summary', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800))),
+                ],
+                rows: displayRows.take(25).map((row) {
+                  final stLower = row.status.toLowerCase();
+                  final Color pillBg;
+                  final Color pillText;
+                  if (stLower.contains('absent') || stLower.contains('no buzz')) {
+                    pillBg = AppColors.queenAbsentRedBg;
+                    pillText = AppColors.queenAbsentRed;
+                  } else if (stLower.contains('rejected')) {
+                    pillBg = AppColors.queenRejectedOrangeBg;
+                    pillText = AppColors.queenRejectedOrange;
+                  } else if (stLower.contains('accepted')) {
+                    pillBg = AppColors.queenAcceptedBlueBg;
+                    pillText = AppColors.queenAcceptedBlue;
+                  } else {
+                    pillBg = AppColors.queenPresentGreenBg;
+                    pillText = AppColors.queenPresentGreen;
+                  }
+                  return DataRow(cells: [
+                    DataCell(Text(row.when, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600))),
+                    DataCell(Text('${row.temp.toStringAsFixed(1)}°C', style: const TextStyle(fontSize: 11))),
+                    DataCell(Text('${row.hum.toStringAsFixed(1)}%', style: const TextStyle(fontSize: 11))),
+                    DataCell(Text('${row.freq} Hz', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF6A1B9A)))),
+                    DataCell(
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(color: pillBg, borderRadius: BorderRadius.circular(6)),
+                        child: Text(row.status, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: pillText)),
+                      ),
+                    ),
+                    DataCell(
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 320),
+                        child: Text(
+                          row.summary,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11, color: Colors.black87),
+                        ),
+                      ),
+                    ),
+                  ]);
+                }).toList(),
+              ),
+            ),
         ],
       ),
     );
