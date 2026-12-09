@@ -14,7 +14,8 @@ import {
   Printer, 
   Download, 
   Check,
-  Table2
+  Table2,
+  X
 } from 'lucide-react';
 
 function normalizeEpochMs(raw) {
@@ -76,6 +77,11 @@ export default function ExportView() {
   const [selectedCsvHive, setSelectedCsvHive] = useState('BW-013230');
   // Specific beehive's deviceId (for Printable Audit Document)
   const [selectedAuditHive, setSelectedAuditHive] = useState('BW-013230');
+  // 'ALL' or a specific beehive's deviceId (for Tabular Activity & Incident Report card)
+  const [selectedReportHive, setSelectedReportHive] = useState('BW-013230');
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [printMode, setPrintMode] = useState('audit'); // 'audit' | 'tabular'
+  const [reportHistoryRecords, setReportHistoryRecords] = useState([]);
   const [liveTelemetry, setLiveTelemetry] = useState(null);
   const [historyCountMap, setHistoryCountMap] = useState({});
   const [auditHistoryStats, setAuditHistoryStats] = useState({ count: 0, minFreq: null, maxFreq: null });
@@ -129,7 +135,10 @@ export default function ExportView() {
     if (!validIds.includes(selectedAuditHive)) {
       setSelectedAuditHive(defaultId);
     }
-  }, [beehiveOptions, selectedCsvHive, selectedAuditHive]);
+    if (selectedReportHive !== 'ALL' && !validIds.includes(selectedReportHive)) {
+      setSelectedReportHive(defaultId);
+    }
+  }, [beehiveOptions, selectedCsvHive, selectedAuditHive, selectedReportHive]);
 
   // Subscribe to history counts for all registered beehives (for accurate count preview)
   useEffect(() => {
@@ -220,9 +229,94 @@ export default function ExportView() {
     };
   }, [isAdmin, selectedAuditHive]);
 
+  // Subscribe to history entries for the dedicated Tabular Activity & Incident Report card
+  useEffect(() => {
+    if (!isAdmin || !selectedReportHive || beehiveOptions.length === 0) return;
+
+    const targetHives = selectedReportHive === 'ALL'
+      ? beehiveOptions
+      : beehiveOptions.filter(h => h.deviceId === selectedReportHive);
+
+    const byDevice = {};
+    const rebuild = () => {
+      const merged = Object.values(byDevice).flat().sort((a, b) => b.epochMs - a.epochMs);
+      setReportHistoryRecords(merged);
+    };
+
+    const unsubs = targetHives.map(hive => {
+      const devId = hive.deviceId;
+      const histRef = ref(rtdb, `telemetry_history/${devId}`);
+      return onValue(histRef, (snap) => {
+        if (!snap.exists()) {
+          byDevice[devId] = [];
+          rebuild();
+          return;
+        }
+        const data = snap.val() || {};
+        byDevice[devId] = Object.entries(data)
+          .filter(([, item]) => item && typeof item === 'object')
+          .map(([k, item]) => {
+            const epochMs = normalizeEpochMs(item.epoch ?? item.created_at ?? item.createdAt);
+            const freqNum = parseNumeric(item.frequency ?? item.frequency_hz);
+            const tempNum = parseNumeric(item.temperature);
+            const humNum = parseNumeric(item.humidity);
+            const recordedDate = (item.recorded_date && String(item.recorded_date).trim())
+              ? String(item.recorded_date).trim()
+              : (epochMs ? formatManilaDate(epochMs) : '');
+            const timestamp = (item.timestamp && String(item.timestamp).trim())
+              ? String(item.timestamp).trim()
+              : ((item.recorded_time && String(item.recorded_time).trim())
+                  ? String(item.recorded_time).trim()
+                  : (epochMs ? formatManilaTime(epochMs) : k));
+            const cond = classifyTelemetryCondition(item, freqNum);
+            const eventMeta = buildTelemetryEventSummary({
+              hiveName: hive.name,
+              deviceId: (item.deviceId || item.device_id || devId).toString(),
+              recordedDate,
+              timestamp,
+              temp: tempNum,
+              hum: humNum,
+              freq: freqNum,
+              condition: cond,
+            });
+            return {
+              key: `${devId}_${k}`,
+              hiveName: hive.name,
+              deviceId: devId,
+              epochMs,
+              recordedDate,
+              timestamp,
+              temp: tempNum,
+              hum: humNum,
+              freq: freqNum,
+              condition: eventMeta.label,
+              badgeClass: eventMeta.condInfo.badgeClass,
+              isNotableIncident: eventMeta.isNotableIncident,
+              summary: eventMeta.summary,
+            };
+          });
+        rebuild();
+      });
+    });
+
+    return () => unsubs.forEach(u => u());
+  }, [isAdmin, selectedReportHive, beehiveOptions]);
+
   const activeAuditHive = useMemo(() => {
     return beehiveOptions.find(h => h.deviceId === selectedAuditHive) || beehiveOptions[0];
   }, [beehiveOptions, selectedAuditHive]);
+
+  const activeReportHiveObj = useMemo(() => {
+    if (selectedReportHive === 'ALL') return null;
+    return beehiveOptions.find(h => h.deviceId === selectedReportHive) || beehiveOptions[0];
+  }, [beehiveOptions, selectedReportHive]);
+
+  const selectedReportRecordCount = useMemo(() => {
+    if (selectedReportHive === 'ALL') {
+      return beehiveOptions.reduce((sum, h) => sum + (historyCountMap[h.deviceId] || 0), 0);
+    }
+    return historyCountMap[selectedReportHive] || 0;
+  }, [beehiveOptions, historyCountMap, selectedReportHive]);
 
   const activeCsvHiveObj = useMemo(() => {
     if (selectedCsvHive === 'ALL') return null;
@@ -461,10 +555,39 @@ export default function ExportView() {
 
   const visibleReportRows = useMemo(() => {
     if (reportFilterMode === 'incidents') {
-      return auditHistoryRecords.filter(r => r.isNotableIncident);
+      return reportHistoryRecords.filter(r => r.isNotableIncident);
     }
-    return auditHistoryRecords;
-  }, [auditHistoryRecords, reportFilterMode]);
+    return reportHistoryRecords;
+  }, [reportHistoryRecords, reportFilterMode]);
+
+  const handlePrintDocument = (mode) => {
+    setPrintMode(mode);
+    setTimeout(() => window.print(), 80);
+  };
+
+  const handleExportTabularReportCsv = () => {
+    if (!isAdmin) return;
+    const rows = [
+      ['Hive Name', 'Device ID', 'Recorded Date', 'Timestamp', 'Temperature (C)', 'Humidity (%)', 'Pitch (Hz)', 'Status', 'Event Summary'],
+      ...visibleReportRows.map(r => [
+        r.hiveName,
+        r.deviceId,
+        r.recordedDate,
+        r.timestamp,
+        r.temp !== null ? r.temp.toFixed(1) : '',
+        r.hum !== null ? r.hum.toFixed(1) : '',
+        r.freq !== null ? r.freq : '',
+        r.condition,
+        r.summary,
+      ]),
+    ];
+    const csvContent = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
+    const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+    const slug = selectedReportHive === 'ALL' ? 'ALL_HIVES' : selectedReportHive;
+    downloadCsv(`beeware_incident_report_${slug}_${todayStr}.csv`, csvContent);
+    setStatusMsg(`Exported ${visibleReportRows.length} tabular report entries.`);
+    setTimeout(() => setStatusMsg(null), 4000);
+  };
   const liveConfidence = parseNumeric(liveTelemetry?.confidence);
   const liveHealthScore = parseNumeric(liveTelemetry?.healthScore);
   const liveFirmware = liveTelemetry?.firmware_version || '2.0.11';
@@ -525,7 +648,7 @@ export default function ExportView() {
         )}
 
         {/* Export Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
           {/* Telemetry Dataset */}
           <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs flex flex-col justify-between space-y-4">
             <div className="space-y-3">
@@ -633,111 +756,247 @@ export default function ExportView() {
             </div>
 
             <button
-              onClick={() => window.print()}
+              onClick={() => handlePrintDocument('audit')}
               className="w-full py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print / PDF Document</span>
             </button>
           </div>
-        </div>
 
-        {/* Live Tabular Activity & Incident Report */}
-        <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <Table2 className="w-4 h-4 text-amber-600 shrink-0" />
+          {/* Tabular Activity & Incident Report Card */}
+          <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs flex flex-col justify-between space-y-4">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
+                  TABULAR REPORT
+                </span>
+                <Table2 className="w-4 h-4 text-slate-400" />
+              </div>
               <div>
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Tabular Telemetry &amp; Incident Report • {activeAuditHive?.name || selectedAuditHive} ({selectedAuditHive})
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Chronological event log with timestamped detection descriptions ({visibleReportRows.length} entries shown)
+                <h3 className="font-semibold text-slate-900 text-sm">Tabular Incident Report</h3>
+                <p className="text-xs text-slate-500 leading-relaxed mt-1">
+                  View, filter, or print timestamped incident summaries (e.g. Queen Absent detections) ({selectedReportRecordCount} records).
                 </p>
               </div>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setReportFilterMode('all')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
-                    reportFilterMode === 'all'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
+              <div className="space-y-1">
+                <label htmlFor="tabular-report-beehive-select" className="block text-[11px] font-semibold text-slate-600">
+                  Select Beehive
+                </label>
+                <select
+                  id="tabular-report-beehive-select"
+                  value={selectedReportHive}
+                  onChange={(e) => setSelectedReportHive(e.target.value)}
+                  className="w-full text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:bg-white transition cursor-pointer"
                 >
-                  All Readings ({auditHistoryRecords.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReportFilterMode('incidents')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
-                    reportFilterMode === 'incidents'
-                      ? 'bg-red-600 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Alerts Only ({auditHistoryRecords.filter(r => r.isNotableIncident).length})
-                </button>
+                  {beehiveOptions.map(hive => (
+                    <option key={hive.deviceId} value={hive.deviceId}>
+                      {hive.name} ({hive.deviceId})
+                    </option>
+                  ))}
+                  {beehiveOptions.length > 1 && (
+                    <option value="ALL">All Registered Beehives ({beehiveOptions.length})</option>
+                  )}
+                </select>
               </div>
             </div>
-          </div>
 
-          <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
-            <table className="w-full text-left text-xs min-w-[760px]">
-              <thead className="bg-slate-50/90 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px] sticky top-0 z-10">
-                <tr>
-                  <th className="py-2.5 px-4">Date &amp; Time</th>
-                  <th className="py-2.5 px-3">Temp</th>
-                  <th className="py-2.5 px-3">Humidity</th>
-                  <th className="py-2.5 px-3">Pitch</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-4">Event Summary</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
-                {visibleReportRows.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" className="text-center py-8 text-slate-400">
-                      No recorded entries match this filter for {selectedAuditHive}.
-                    </td>
-                  </tr>
-                ) : (
-                  visibleReportRows.slice(0, 60).map((row) => (
-                    <tr key={`${row.key}_${row.epochMs}`} className="hover:bg-slate-50/70 transition">
-                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                        {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                        {row.temp !== null ? `${row.temp.toFixed(1)}°C` : '--'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                        {row.hum !== null ? `${row.hum.toFixed(1)}%` : '--'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-semibold text-purple-700 whitespace-nowrap">
-                        {row.freq !== null ? `${row.freq} Hz` : '--'}
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${row.badgeClass}`}>
-                          {row.condition}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-700 leading-snug">
-                        {row.summary}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <button
+              onClick={() => setIsReportModalOpen(true)}
+              className="w-full py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              <span>View / Print Report</span>
+            </button>
           </div>
         </div>
       </div>
 
-      {/* ================= PRINT-ONLY OFFICIAL INSPECTION AUDIT SHEET ================= */}
+      {/* ================= TABULAR REPORT MODAL ================= */}
+      {isReportModalOpen && (
+        <div className="print:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Table2 className="w-4 h-4 text-purple-600 shrink-0" />
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                    Tabular Activity &amp; Incident Report •{' '}
+                    {selectedReportHive === 'ALL'
+                      ? `All Registered Beehives (${beehiveOptions.length})`
+                      : `${activeReportHiveObj?.name || selectedReportHive} (${selectedReportHive})`}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Timestamped detection summaries ({visibleReportRows.length} entries shown)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setReportFilterMode('all')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                      reportFilterMode === 'all'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    All Readings ({reportHistoryRecords.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportFilterMode('incidents')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                      reportFilterMode === 'incidents'
+                        ? 'bg-red-600 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Alerts Only ({reportHistoryRecords.filter(r => r.isNotableIncident).length})
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportTabularReportCsv}
+                  className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-medium transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Export CSV</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handlePrintDocument('tabular')}
+                  className="px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-medium transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3 h-3" />
+                  <span>Print / PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsReportModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto overflow-y-auto flex-1">
+              <table className="w-full text-left text-xs min-w-[780px]">
+                <thead className="bg-slate-50/95 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px] sticky top-0 z-10">
+                  <tr>
+                    <th className="py-2.5 px-4">Date &amp; Time</th>
+                    <th className="py-2.5 px-3">Temp</th>
+                    <th className="py-2.5 px-3">Humidity</th>
+                    <th className="py-2.5 px-3">Pitch</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-4">Event Summary</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {visibleReportRows.length === 0 ? (
+                    <tr>
+                      <td colSpan="6" className="text-center py-10 text-slate-400">
+                        No recorded entries match this filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleReportRows.slice(0, 100).map((row) => (
+                      <tr key={`${row.key}_${row.epochMs}`} className="hover:bg-slate-50/70 transition">
+                        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                          {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                          {row.temp !== null ? `${row.temp.toFixed(1)}°C` : '--'}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                          {row.hum !== null ? `${row.hum.toFixed(1)}%` : '--'}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-semibold text-purple-700 whitespace-nowrap">
+                          {row.freq !== null ? `${row.freq} Hz` : '--'}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${row.badgeClass}`}>
+                            {row.condition}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-xs text-slate-700 leading-snug">
+                          {row.summary}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= PRINT-ONLY OFFICIAL INSPECTION / TABULAR REPORT SHEET ================= */}
       <div className="hidden print:block font-sans text-slate-900 p-8 space-y-6 max-w-4xl mx-auto bg-white">
+        {printMode === 'tabular' ? (
+          <>
+            <div className="border-b-2 border-slate-900 pb-4 flex justify-between items-start">
+              <div>
+                <h1 className="text-xl font-black uppercase tracking-tight text-slate-900">
+                  BeeWare Tabular Activity &amp; Incident Report
+                </h1>
+                <p className="text-xs text-slate-600 font-medium mt-1">
+                  {selectedReportHive === 'ALL'
+                    ? `All Registered Beehives (${beehiveOptions.length})`
+                    : `${activeReportHiveObj?.name || selectedReportHive} (${selectedReportHive}) • ${activeReportHiveObj?.location || ''}`}
+                </p>
+              </div>
+              <div className="text-right text-xs font-mono">
+                <span className="font-bold text-slate-800">FILTER:</span> {reportFilterMode === 'incidents' ? 'Alerts Only' : 'All Readings'}<br />
+                <span className="text-slate-500">PRINTED: {new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}</span>
+              </div>
+            </div>
+
+            <table className="w-full text-[11px] border border-slate-300 text-left">
+              <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
+                <tr>
+                  <th className="p-1.5 border-r border-slate-300">Date &amp; Time</th>
+                  <th className="p-1.5 border-r border-slate-300">Temp</th>
+                  <th className="p-1.5 border-r border-slate-300">RH</th>
+                  <th className="p-1.5 border-r border-slate-300">Pitch</th>
+                  <th className="p-1.5 border-r border-slate-300">Status</th>
+                  <th className="p-1.5">Event Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {visibleReportRows.slice(0, 60).map((row) => (
+                  <tr key={`print_tab_${row.key}_${row.epochMs}`}>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.temp !== null ? `${row.temp.toFixed(1)}°C` : '--'}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.hum !== null ? `${row.hum.toFixed(1)}%` : '--'}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                      {row.freq !== null ? `${row.freq} Hz` : '--'}
+                    </td>
+                    <td className="p-1.5 border-r border-slate-300 font-semibold whitespace-nowrap">
+                      {row.condition}
+                    </td>
+                    <td className="p-1.5">{row.summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        ) : (
+          <>
         {/* Document Header */}
         <div className="border-b-2 border-slate-900 pb-4 flex justify-between items-start">
           <div>
@@ -897,6 +1156,8 @@ export default function ExportView() {
             <span className="text-[10px] text-slate-400 block mt-0.5">Capstone Research & Defense Committee</span>
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   );
