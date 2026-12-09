@@ -6,7 +6,6 @@ import 'package:beeware_app/models/hive_data.dart';
 import 'package:beeware_app/services/alert_service.dart';
 import 'package:beeware_app/services/audio_processor.dart';
 import 'package:beeware_app/services/audio_service.dart';
-import 'package:beeware_app/services/export_service.dart';
 import 'package:beeware_app/services/backend_service.dart';
 import 'package:beeware_app/services/hive_service.dart';
 import 'package:beeware_app/services/notification_service.dart';
@@ -1156,22 +1155,6 @@ void main() {
       expect(triggeredAbsentAlerts.length, 2);
 
       await sub.cancel();
-    });
-
-    test('ExportService.buildEventSummary formats tabular incident summaries accurately', () {
-      final ev = ExportService.buildEventSummary(
-        deviceId: 'BW-013230',
-        dateLabel: 'Dec 9, 2026 at 1:47 PM',
-        temp: 30.2,
-        hum: 90.9,
-        freqHz: 459,
-      );
-      expect(ev.status, 'Queen Absent');
-      expect(ev.isIncident, isTrue);
-      expect(ev.summary, contains('Dec 9, 2026 at 1:47 PM'));
-      expect(ev.summary, contains('BW-013230 detected Queen Absent'));
-      expect(ev.summary, contains('459 Hz'));
-      expect(ev.summary, contains('High Humidity Alert (90.9% >= 85%)'));
     });
   });
 }

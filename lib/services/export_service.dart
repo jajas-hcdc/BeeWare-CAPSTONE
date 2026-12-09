@@ -7,88 +7,11 @@ import 'package:share_plus/share_plus.dart';
 import '../models/hive_data.dart';
 
 class ExportService {
-  static String resolveConditionFromFreq(int? freqHz, {String? rawCondition}) {
-    final raw = (rawCondition ?? '').trim();
-    final lower = raw.toLowerCase();
-    if (freqHz != null) {
-      if (freqHz < 80 || lower.contains('no buzz') || lower.contains('not detected')) {
-        return 'No Buzz Detected';
-      }
-      if (freqHz >= 300 && freqHz < 500 && !lower.contains('rejected')) {
-        return 'Queen Absent';
-      }
-      if ((freqHz >= 80 && freqHz <= 260) || freqHz >= 500) {
-        if (lower.contains('accepted')) return 'Queen Accepted';
-        if (lower.contains('rejected')) return 'Queen Rejected';
-        return 'Queen Present';
-      }
-    }
-    if (lower.contains('absent')) return 'Queen Absent';
-    if (lower.contains('rejected')) return 'Queen Rejected';
-    if (lower.contains('accepted')) return 'Queen Accepted';
-    if (lower.contains('no buzz') || lower.contains('not detected')) return 'No Buzz Detected';
-    return raw.isNotEmpty ? raw : 'Queen Present';
-  }
-
-  static ({String status, bool isIncident, String summary}) buildEventSummary({
-    required String deviceId,
-    required String dateLabel,
-    double? temp,
-    double? hum,
-    int? freqHz,
-    String? rawCondition,
-  }) {
-    final cleanWhen = dateLabel.replaceAll('\n', ' · ').trim();
-    final actor = deviceId.trim().isNotEmpty ? deviceId.trim() : 'Device';
-    final status = resolveConditionFromFreq(freqHz, rawCondition: rawCondition);
-
-    final metrics = <String>[];
-    if (freqHz != null) metrics.add('$freqHz Hz');
-    if (temp != null) metrics.add('${temp.toStringAsFixed(1)}°C');
-    if (hum != null) metrics.add('${hum.toStringAsFixed(1)}% RH');
-    final metricsStr = metrics.isNotEmpty ? ' (${metrics.join(', ')})' : '';
-
-    final notes = <String>[];
-    if (temp != null && temp <= 0.0) {
-      notes.add('Temperature sensor not detected (0.0°C)');
-    } else if (temp != null && temp <= 25.0) {
-      notes.add('Low Temperature Alert (${temp.toStringAsFixed(1)}°C <= 25.0°C)');
-    } else if (temp != null && temp >= 85.0) {
-      notes.add('High Temperature Alert (${temp.toStringAsFixed(1)}°C >= 85.0°C)');
-    }
-    if (hum != null && hum <= 0.0) {
-      notes.add('Humidity sensor not detected (0%)');
-    } else if (hum != null && hum >= 85.0) {
-      notes.add('High Humidity Alert (${hum.toStringAsFixed(1)}% >= 85%)');
-    }
-
-    final String action;
-    if (status == 'No Buzz Detected') {
-      action = freqHz == 0
-          ? 'detected No Buzz Detected (0 Hz)'
-          : 'detected No Buzz Detected (< 80 Hz)';
-    } else if (status == 'Queen Absent') {
-      action = 'detected Queen Absent';
-    } else if (status == 'Queen Rejected') {
-      action = 'detected Queen Rejected agitation';
-    } else {
-      action = 'recorded $status';
-    }
-
-    final suffix = notes.isNotEmpty ? ' — ${notes.join('; ')}' : '';
-    final isColonyAlert = status == 'Queen Absent' || status == 'Queen Rejected' || status == 'No Buzz Detected';
-    return (
-      status: status,
-      isIncident: isColonyAlert || notes.isNotEmpty,
-      summary: '$cleanWhen: $actor $action$metricsStr$suffix.',
-    );
-  }
-
   /// Generate and share CSV history report (opens in Microsoft Excel, Google Sheets, LibreOffice)
   static Future<void> exportCsvReport(BuildContext context, HiveData hive) async {
     try {
       final buffer = StringBuffer();
-      buffer.writeln('Hive ID,Date/Time,Temperature (C),Humidity (%),Acoustic (Hz),Queen Condition,Event Summary');
+      buffer.writeln('Hive ID,Date/Time,Temperature (C),Humidity (%),Acoustic (Hz),Queen Condition');
 
       final dates = hive.historyDates;
       final temps = hive.temperatureHistory;
@@ -102,19 +25,10 @@ class ExportService {
         final t = temps[i];
         final h = hums[i];
         final a = acoustics[i].round();
-        final rawCond = i < hive.conditionTimeline.length
-            ? hive.conditionTimeline[i]['status']
-            : null;
-        final ev = buildEventSummary(
-          deviceId: hive.deviceId,
-          dateLabel: d,
-          temp: t,
-          hum: h,
-          freqHz: a,
-          rawCondition: rawCond,
-        );
-        final escapedSummary = ev.summary.replaceAll('"', '""');
-        buffer.writeln('${hive.id},"$d",$t,$h,$a,"${ev.status}","$escapedSummary"');
+        final status = i < hive.conditionTimeline.length
+            ? (hive.conditionTimeline[i]['status'] ?? hive.conditionLabel)
+            : hive.conditionLabel;
+        buffer.writeln('${hive.id},"$d",$t,$h,$a,"$status"');
       }
 
       final tempDir = await getTemporaryDirectory();
@@ -299,44 +213,27 @@ class ExportService {
       </tbody>
     </table>
 
-    <h3>Tabular Activity &amp; Incident Timeline</h3>
+    <h3>Historical Telemetry & Queen Condition Timeline</h3>
     <table>
       <thead>
         <tr>
-          <th>Date / Time</th>
+          <th>Date / Period</th>
           <th>Temp (°C)</th>
           <th>Humidity (%)</th>
           <th>Acoustic (Hz)</th>
           <th>Status</th>
-          <th>Event Summary</th>
         </tr>
       </thead>
       <tbody>
-        ${List.generate(hive.historyDates.length, (i) {
-          final d = hive.historyDates[i];
-          final t = i < hive.temperatureHistory.length ? hive.temperatureHistory[i] : null;
-          final h = i < hive.humidityHistory.length ? hive.humidityHistory[i] : null;
-          final a = i < hive.acousticHistory.length ? hive.acousticHistory[i].round() : null;
-          final rawStatus = i < hive.conditionTimeline.length ? hive.conditionTimeline[i]['status'] : null;
-          final ev = buildEventSummary(
-            deviceId: hive.deviceId,
-            dateLabel: d,
-            temp: t,
-            hum: h,
-            freqHz: a,
-            rawCondition: rawStatus,
-          );
-          return '''
+        ${List.generate(hive.historyDates.length, (i) => '''
         <tr>
-          <td>$d</td>
-          <td>${t != null ? '${t.toStringAsFixed(1)}°C' : '--'}</td>
-          <td>${h != null ? '${h.toStringAsFixed(1)}%' : '--'}</td>
-          <td>${a != null ? '$a Hz' : '--'}</td>
-          <td><strong>${ev.status}</strong></td>
-          <td>${ev.summary}</td>
+          <td>${hive.historyDates[i]}</td>
+          <td>${i < hive.temperatureHistory.length ? hive.temperatureHistory[i] : '--'}°C</td>
+          <td>${i < hive.humidityHistory.length ? hive.humidityHistory[i] : '--'}%</td>
+          <td>${i < hive.acousticHistory.length ? hive.acousticHistory[i].round() : '--'} Hz</td>
+          <td>${i < hive.conditionTimeline.length ? hive.conditionTimeline[i]['status'] : hive.conditionLabel}</td>
         </tr>
-        ''';
-        }).join()}
+        ''').join()}
       </tbody>
     </table>
 
