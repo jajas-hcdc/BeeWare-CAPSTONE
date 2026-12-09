@@ -83,27 +83,25 @@ class BackendService {
                   final points = jsonDecode(histResp.body);
                   if (points is Map) {
                     final allEntries = points.entries.toList();
-                    const int oct9CutoffMs = 1791475200000; // Oct 9, 2026 00:00:00 +08:00
-                    final int thirtyDaysAgoMs = DateTime.now()
-                        .subtract(const Duration(days: 30))
+                    // Retain all Firebase RTDB telemetry history starting August 1, 2026 (no rolling pruning)
+                    final int aug1CutoffMs = DateTime.utc(2026, 8, 1)
+                        .subtract(const Duration(hours: 8))
                         .millisecondsSinceEpoch;
-                    final int minRetainEpochMs =
-                        thirtyDaysAgoMs > oct9CutoffMs ? thirtyDaysAgoMs : oct9CutoffMs;
 
                     final hasValidEpochEntries = allEntries.any((e) {
                       final m = e.value is Map ? e.value as Map : const {};
                       int ep = int.tryParse((m['epoch'] ?? m['created_at'] ?? '').toString()) ?? 0;
                       if (ep > 0 && ep < 1700000000000 && ep >= 1700000000) ep *= 1000;
-                      return ep >= minRetainEpochMs;
+                      return ep >= aug1CutoffMs;
                     });
                     final entries = allEntries.where((e) {
                       final m = e.value is Map ? e.value as Map : const {};
                       int ep = int.tryParse((m['epoch'] ?? m['created_at'] ?? '').toString()) ?? 0;
                       if (ep > 0 && ep < 1700000000000 && ep >= 1700000000) ep *= 1000;
-                      if (ep > 1700000000000 && ep < minRetainEpochMs) return false;
+                      if (ep > 1700000000000 && ep < aug1CutoffMs) return false;
                       if (!hasValidEpochEntries) return true;
                       final ts = (m['timestamp'] ?? '').toString().trim();
-                      return ep >= minRetainEpochMs || (ts.isNotEmpty && ts != 'Now' && ts != 'Just now');
+                      return ep >= aug1CutoffMs || (ts.isNotEmpty && ts != 'Now' && ts != 'Just now');
                     }).toList()
                       ..sort((a, b) {
                         final aMap = a.value is Map ? a.value as Map : const {};
@@ -115,10 +113,7 @@ class BackendService {
                         }
                         return a.key.toString().compareTo(b.key.toString());
                       });
-                    final recentEntries = entries.length > 500
-                        ? entries.sublist(entries.length - 500)
-                        : entries;
-                    for (final entry in recentEntries) {
+                    for (final entry in entries) {
                       final point = entry.value;
                       if (point is Map) {
                         final p = Map<String, dynamic>.from(point);
@@ -127,8 +122,8 @@ class BackendService {
                       }
                     }
 
-                    // Persist an hourly archive key (h_YYYYMMDD_HH) for the latest live reading so multi-day
-                    // 24h / 7d / 30d history is retained in Firebase RTDB beyond the ESP32's 20-slot ring buffer
+                    // Persist an hourly archive key (h_YYYYMMDD_HH) for the latest live reading so full
+                    // history is permanently retained in Firebase RTDB beyond the ESP32's 20-slot ring buffer
                     final devLatest = data[devKey];
                     if (devLatest is Map) {
                       int liveEp = int.tryParse(
@@ -138,7 +133,7 @@ class BackendService {
                       if (liveEp > 0 && liveEp < 1700000000000 && liveEp >= 1700000000) {
                         liveEp *= 1000;
                       }
-                      if (liveEp >= minRetainEpochMs) {
+                      if (liveEp >= aug1CutoffMs) {
                         final dt = HiveService.epochToHiveDateTime(liveEp);
                         final hourKey =
                             'h_${dt.year}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}_${dt.hour.toString().padLeft(2, '0')}';
@@ -162,21 +157,6 @@ class BackendService {
                               .catchError((_) => http.Response('', 500));
                         }
                       }
-                    }
-
-                    // Only prune entries that are invalid or older than the 30-day / Oct 9 cutoff
-                    if (allEntries.length > 500 || entries.length != allEntries.length) {
-                      final Map<String, dynamic> prunedMap = {
-                        for (final e in recentEntries) e.key.toString(): e.value,
-                      };
-                      http
-                          .put(
-                            Uri.parse('$_firebaseRtdbUrl/telemetry_history/$devKey.json'),
-                            headers: {'Content-Type': 'application/json'},
-                            body: jsonEncode(prunedMap),
-                          )
-                          .timeout(const Duration(seconds: 4))
-                          .catchError((_) => http.Response('', 500));
                     }
                   }
                 }

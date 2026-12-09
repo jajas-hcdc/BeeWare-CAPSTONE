@@ -1156,6 +1156,13 @@ void main() {
 
       await sub.cancel();
     });
+
+    test('HiveService retains August 2026 historical dates without pruning', () {
+      expect(HiveService.isBeforeIotStartDate(DateTime(2026, 8, 1)), isFalse);
+      expect(HiveService.isBeforeIotStartDate(DateTime(2026, 8, 15, 14, 30)), isFalse);
+      expect(HiveService.isBeforeIotStartDate(DateTime(2026, 9, 1)), isFalse);
+      expect(HiveService.isBeforeIotStartDate(DateTime(2026, 7, 31)), isTrue);
+    });
   });
 }
 

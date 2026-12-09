@@ -1016,7 +1016,7 @@ export default function ExportView() {
                       </td>
                     </tr>
                   ) : (
-                    visibleReportRows.slice(0, 100).map((row) => (
+                    visibleReportRows.map((row) => (
                       <tr key={`${row.key}_${row.epochMs}`} className="hover:bg-slate-50/70 transition">
                         <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                           {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
@@ -1082,7 +1082,7 @@ export default function ExportView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {visibleReportRows.slice(0, 60).map((row) => (
+                {visibleReportRows.map((row) => (
                   <tr key={`print_tab_${row.key}_${row.epochMs}`}>
                     <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
                       {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}

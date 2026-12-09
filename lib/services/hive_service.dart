@@ -65,15 +65,15 @@ class HiveService extends ChangeNotifier {
     }
   }
 
-  /// Hard cutoff timestamp for when 24/7 IoT monitoring began (October 9, 2026 00:00:00 GMT+8)
+  /// Hard start timestamp for when IoT monitoring began (August 1, 2026 00:00:00 GMT+8)
   static final int kIotStartCutoffMs =
-      DateTime.utc(2026, 10, 9).subtract(const Duration(hours: 8)).millisecondsSinceEpoch;
+      DateTime.utc(2026, 8, 1).subtract(const Duration(hours: 8)).millisecondsSinceEpoch;
 
   static bool isBeforeIotStartDate(DateTime phtDt) {
-    return phtDt.isBefore(DateTime(2026, 10, 9));
+    return phtDt.isBefore(DateTime(2026, 8, 1));
   }
 
-  /// Strips any legacy undated or pre-October 9, 2026 entries from a HiveData's history arrays.
+  /// Strips only invalid undated or pre-August 1, 2026 placeholder entries from a HiveData's history arrays.
   static HiveData _sanitizeHiveHistory(HiveData hive) {
     if (hive.historyDates.isEmpty &&
         hive.temperatureHistory.isEmpty &&

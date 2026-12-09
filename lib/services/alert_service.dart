@@ -289,7 +289,7 @@ class AlertService extends ChangeNotifier {
       final raw = prefs.getString('beeware_cached_alerts');
       if (raw != null && raw.isNotEmpty) {
         final List<dynamic> decoded = jsonDecode(raw);
-        final cutoffDt = DateTime(2026, 10, 9);
+        final cutoffDt = DateTime(2026, 8, 1);
         final cached = decoded
             .map((item) => AlertModel.fromJson(Map<String, dynamic>.from(item as Map)))
             .where((a) => !_dismissedAlertIds.contains(a.id) && !a.timestamp.isBefore(cutoffDt))
@@ -402,12 +402,12 @@ class AlertService extends ChangeNotifier {
       return false;
     }
 
-    // 1. Process Firestore stream alerts if available (only from October 9, 2026 onward)
-    final oct9CutoffDt = DateTime(2026, 10, 9);
+    // 1. Process Firestore stream alerts if available (only from August 1, 2026 onward)
+    final aug1CutoffDt = DateTime(2026, 8, 1);
     if (rawFirestoreAlerts != null && rawFirestoreAlerts.isNotEmpty) {
       for (final map in rawFirestoreAlerts) {
         final alert = AlertModel.fromMap(map, map['id']);
-        if (alert.timestamp.isBefore(oct9CutoffDt)) continue;
+        if (alert.timestamp.isBefore(aug1CutoffDt)) continue;
         if (!seenIds.contains(alert.id)) {
           seenIds.add(alert.id);
           if (alert.isResolved || isAlertResolved(alert)) {
