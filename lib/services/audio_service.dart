@@ -429,13 +429,15 @@ class AudioService extends ChangeNotifier {
         }
       } else {
         final bool isCalmWorkerHz = (effectiveHz >= 80 && effectiveHz <= 260) || effectiveHz >= 500;
+        final bool isQueenAbsentHz = effectiveHz >= 300 && effectiveHz < 500;
         final String fallbackCondition = clip.condition.toLowerCase().contains('no buzz') ||
                 clip.condition.trim().isEmpty ||
-                (isCalmWorkerHz && clip.condition.toLowerCase().contains('absent'))
-            ? ((effectiveHz >= 300 && effectiveHz < 500) ? 'Queen Absent' : 'Queen Present')
+                (isCalmWorkerHz && clip.condition.toLowerCase().contains('absent')) ||
+                (isQueenAbsentHz && clip.condition.toLowerCase().contains('present'))
+            ? (isQueenAbsentHz ? 'Queen Absent' : 'Queen Present')
             : clip.condition;
         String resolvedCondition = fallbackCondition;
-        int resolvedConfidence = 92;
+        int resolvedConfidence = isQueenAbsentHz ? 88 : 92;
 
         if (wavBytes != null) {
           try {
@@ -454,6 +456,11 @@ class AudioService extends ChangeNotifier {
         }
         if (isCalmWorkerHz && resolvedCondition.toLowerCase().contains('absent')) {
           resolvedCondition = 'Queen Present';
+        } else if (isQueenAbsentHz &&
+            (resolvedCondition.toLowerCase().contains('present') ||
+                resolvedCondition.toLowerCase().contains('normal') ||
+                resolvedCondition.trim().isEmpty)) {
+          resolvedCondition = 'Queen Absent';
         }
 
         _inferredClipsByDevice[cacheKey] = (

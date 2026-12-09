@@ -989,6 +989,55 @@ void main() {
         'high_humidity',
       );
     });
+
+    test('Verified 300-499 Hz queenless roar clip applies Queen Absent and triggers alert', () async {
+      final triggeredTitles = <String>[];
+      final sub = alertService.onAlertTriggered.listen((a) => triggeredTitles.add(a.title));
+
+      hiveService.addHive(
+        HiveData(
+          id: 'hive_roar_453_test',
+          name: 'Queenless Roar Test Hive',
+          deviceId: 'BW-ROAR-453',
+          conditionLabel: 'Queen Present',
+          confidence: 95,
+          healthScore: 95,
+          temperature: '29.4',
+          humidity: '90',
+          acoustic: '84 Hz',
+          acousticStatus: 'Normal',
+          updated: 'Just now',
+          wifiStatus: 'Connected',
+          isAlert: false,
+          alertLabel: 'Queen Present',
+          alertMessage: 'Colony is queenright and stable.',
+        ),
+      );
+
+      final nowEp = DateTime.now().millisecondsSinceEpoch;
+      hiveService.applyAiModelPrediction(
+        deviceId: 'BW-ROAR-453',
+        recordingEpoch: nowEp,
+        prediction: 'Queen Absent',
+        confidence: 88,
+        frequencyHz: 453,
+        recordedTime: '12:50:14 PM',
+        temperature: 29.4,
+        humidity: 90.3,
+        trigger: 'Cooldown Cycle',
+      );
+      alertService.refreshFromCloud();
+      await Future.delayed(Duration.zero);
+
+      final updated = hiveService.getHiveById('hive_roar_453_test')!;
+      expect(updated.acoustic, '453 Hz');
+      expect(updated.conditionLabel, 'Queen Absent');
+      expect(updated.queenAbsentDetected, isTrue);
+      expect(updated.isAlert, isTrue);
+      expect(triggeredTitles.any((t) => t.toLowerCase().contains('absent')), isTrue);
+
+      await sub.cancel();
+    });
   });
 }
 

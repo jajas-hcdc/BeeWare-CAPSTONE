@@ -636,7 +636,20 @@ class AlertService extends ChangeNotifier {
             detectedBy: h.detectedBy,
           );
           result.add(alert);
-          if (alert.severity.toLowerCase() == 'critical' || alert.severity.toLowerCase() == 'warning') {
+          final bool shouldNotifyColony = alert.severity.toLowerCase() == 'critical' ||
+              alert.severity.toLowerCase() == 'warning' ||
+              h.queenAbsentDetected ||
+              h.queenRejectedDetected;
+          if (shouldNotifyColony) {
+            // Dispatch critical/warning colony alerts (e.g., Queen Absent / Queen Rejected)
+            // directly so concurrent sensor warnings like High Humidity never mask them.
+            if (isOnline) {
+              final colonyCategory = NotificationService.classifyAnomalyCategory(
+                alert.title,
+                alert.message,
+              );
+              _dispatchNotificationIfNew(deviceKey, '${deviceKey}_$colonyCategory', alert);
+            }
             primaryNotificationAlert ??= alert;
           }
         }
@@ -651,6 +664,10 @@ class AlertService extends ChangeNotifier {
         final dispatchKey = '${deviceKey}_$category';
         if (isOnline) {
           _dispatchNotificationIfNew(deviceKey, dispatchKey, primaryNotificationAlert);
+          if (!h.isAlert) {
+            _dispatchedNotificationIds.remove('${deviceKey}_queen_absent');
+            _dispatchedNotificationIds.remove('${deviceKey}_queen_rejected');
+          }
         }
       } else if (isOnline &&
           h.temperature != '--' &&

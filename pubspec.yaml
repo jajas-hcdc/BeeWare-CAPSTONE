@@ -4,7 +4,7 @@ description: A Flutter app for bee hive monitoring and navigation.
 
 publish_to: none
 
-version: 1.19.0+19
+version: 1.20.0+20
 
 environment:
   sdk: ">=3.0.0 <4.0.0"

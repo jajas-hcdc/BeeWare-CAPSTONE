@@ -236,13 +236,16 @@ class ModelService {
 
       // Fuse TFLite dual-head probabilities with Mel-band harmonic signatures and INMP441 Hz
       if (frequencyHz != null && frequencyHz >= 80) {
-        // Check if the 90-280 Hz Queen Present band (Mel Bands 4-12) is stronger than the 300-600 Hz distress band (Mel Bands 13-27).
-        // When crickets/rain (500-4000 Hz) inflate zero-crossing Hz above 300 Hz while the colony is calm,
-        // dbBands4to12 remains stronger than dbBands13to27.
-        final bool queenPresentBandDominates = dbBands4to12 >= (dbBands13to27 - 1.5);
+        // When crickets/rain (500-4000 Hz) inflate Hz >= 500 while the colony is calm,
+        // dbBands4to12 (90-280 Hz) stays stronger than dbBands13to27 (300-600 Hz).
+        // For 300-499 Hz (where unweighted FFT already confirmed 300-499 Hz is the dominant peak),
+        // only treat it as Queen Present if 90-280 Hz beats 300-600 Hz by > 3.0 dB.
         final bool isExternalHighHzSpike = frequencyHz >= 500;
+        final bool calmWorkerStronglyDominates = dbBands4to12 > (dbBands13to27 + 3.0);
 
-        if ((frequencyHz >= 80 && frequencyHz <= 260) || isExternalHighHzSpike || (frequencyHz >= 300 && queenPresentBandDominates)) {
+        if ((frequencyHz >= 80 && frequencyHz <= 260) ||
+            isExternalHighHzSpike ||
+            (frequencyHz >= 300 && calmWorkerStronglyDominates)) {
           // Mel Bands 4-12 (90-260 Hz) or external >= 500 Hz cricket/rain spike over a calm colony:
           final bool hasPipingHarmonics = !isExternalHighHzSpike && (dbBands28to45 - dbBands4to12) > -14.0;
           calibratedWeights[2] *= 2.4 * (0.5 + presenceSoftmax[0]); // Queen Present
@@ -250,16 +253,17 @@ class ModelService {
           calibratedWeights[0] *= 0.25; // Queen Absent
           calibratedWeights[3] *= 0.25; // Queen Rejected
         } else if (frequencyHz >= 300 && frequencyHz < 500) {
-          // Genuine Mel Bands 13-27 (300-499 Hz) colony distress where 300-600 Hz energy exceeds 90-280 Hz:
+          // Genuine Mel Bands 13-27 (300-499 Hz) colony distress / queenless roar:
           final bool hasBallingAgitation = (dbBands46to75 - dbBands13to27) > -15.0;
-          calibratedWeights[0] *= 2.5 * (0.5 + presenceSoftmax[1]); // Queen Absent
-          calibratedWeights[3] *= (hasBallingAgitation ? 2.6 : 1.6) * (0.5 + presenceSoftmax[1]); // Queen Rejected
-          calibratedWeights[2] *= 0.25; // Queen Present
+          calibratedWeights[0] *= 2.8 * (0.5 + presenceSoftmax[1]); // Queen Absent
+          calibratedWeights[3] *= (hasBallingAgitation ? 2.2 : 1.3) * (0.5 + presenceSoftmax[1]); // Queen Rejected
+          calibratedWeights[1] *= 0.35; // Queen Accepted
+          calibratedWeights[2] *= 0.20; // Queen Present
         } else {
           // Transitional band (261-299 Hz, Mel Bands 11-13): Queen Accepted piping vs Queen Rejected agitation
           calibratedWeights[1] *= 1.6 * (0.5 + presenceSoftmax[0]); // Queen Accepted
           calibratedWeights[2] *= 1.4 * (0.5 + presenceSoftmax[0]); // Queen Present
-          if (!queenPresentBandDominates) {
+          if (dbBands4to12 < (dbBands13to27 - 1.5)) {
             calibratedWeights[3] *= 1.6 * (0.5 + presenceSoftmax[1]); // Queen Rejected
             calibratedWeights[0] *= 1.2 * (0.5 + presenceSoftmax[1]); // Queen Absent
           }

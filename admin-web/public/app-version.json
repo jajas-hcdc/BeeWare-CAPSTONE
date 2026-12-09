@@ -1,5 +1,5 @@
 {
-  "latestVersion": "1.19",
-  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.19/BeeWare-v1.19.apk",
-  "releaseNotes": "In-app APK download with live progress bar and direct Android update installer (no browser or GitHub login required)."
+  "latestVersion": "1.20",
+  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.20/BeeWare-v1.20.apk",
+  "releaseNotes": "Properly classifies verified 300-499 Hz queenless roar audio clips as Queen Absent, plus direct in-app APK updates."
 }
