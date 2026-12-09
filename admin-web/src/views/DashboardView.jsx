@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { ref, onValue, query, limitToLast } from 'firebase/database';
+import { ref, onValue, get, set } from 'firebase/database';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { rtdb, db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
@@ -93,7 +93,33 @@ export default function DashboardView({ onNavigate }) {
       const telRef = ref(rtdb, `telemetry/${devId}`);
       const unsubTel = onValue(telRef, (snapshot) => {
         if (snapshot.exists()) {
-          setTelemetryMap(prev => ({ ...prev, [devId]: snapshot.val() }));
+          const liveVal = snapshot.val();
+          setTelemetryMap(prev => ({ ...prev, [devId]: liveVal }));
+
+          // Permanently archive an hourly snapshot (h_YYYYMMDD_HH) in Firebase RTDB
+          // so records are preserved beyond the ESP32's 20-slot ring buffer with zero pruning.
+          if (isAdmin && liveVal && typeof liveVal === 'object') {
+            let liveEp = Number(liveVal.epoch || liveVal.created_at || 0);
+            if (liveEp >= 1700000000 && liveEp < 1700000000000) liveEp *= 1000;
+            if (liveEp > 1700000000000) {
+              const phtDate = new Date(liveEp + 8 * 60 * 60 * 1000);
+              const hourKey = `h_${phtDate.getUTCFullYear()}${String(phtDate.getUTCMonth() + 1).padStart(2, '0')}${String(phtDate.getUTCDate()).padStart(2, '0')}_${String(phtDate.getUTCHours()).padStart(2, '0')}`;
+              const archiveRef = ref(rtdb, `telemetry_history/${devId}/${hourKey}`);
+              get(archiveRef).then((archSnap) => {
+                if (!archSnap.exists()) {
+                  set(archiveRef, {
+                    temperature: liveVal.temperature,
+                    humidity: liveVal.humidity,
+                    battery_level: liveVal.battery_level ?? 100,
+                    frequency: liveVal.frequency ?? liveVal.frequency_hz ?? 0,
+                    epoch: liveEp,
+                    timestamp: liveVal.timestamp || '',
+                    recorded_date: liveVal.recorded_date || '',
+                  }).catch(() => {});
+                }
+              }).catch(() => {});
+            }
+          }
         }
       });
       unsubscribers.push(unsubTel);
@@ -143,7 +169,7 @@ export default function DashboardView({ onNavigate }) {
     return () => {
       unsubscribers.forEach(unsub => unsub());
     };
-  }, [hives]);
+  }, [hives, isAdmin]);
 
   // Normalize location names
   const normalizeLocation = (loc) => {

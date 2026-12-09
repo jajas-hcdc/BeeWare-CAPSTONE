@@ -1310,7 +1310,7 @@ export default function HiveDetailView({ hive, onBack, onShowQr }) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
-                    {[...syncedHistory].reverse().slice(0, 40).map((pt, idx) => {
+                    {[...syncedHistory].reverse().map((pt, idx) => {
                       const ev = buildTelemetryEventSummary({
                         deviceId: deviceId,
                         recordedDate: pt.date || '',

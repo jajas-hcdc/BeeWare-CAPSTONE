@@ -1214,7 +1214,7 @@ export default function ExportView() {
         {visibleReportRows.length > 0 && (
           <div>
             <h2 className="text-xs font-bold uppercase tracking-wider mb-2 text-slate-800">
-              3. Tabular Telemetry &amp; Incident Report ({visibleReportRows.slice(0, 30).length} Recent Entries)
+              3. Tabular Telemetry &amp; Incident Report ({visibleReportRows.length} Entries)
             </h2>
             <table className="w-full text-[11px] border border-slate-300 text-left">
               <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
@@ -1228,7 +1228,7 @@ export default function ExportView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {visibleReportRows.slice(0, 30).map((row) => (
+                {visibleReportRows.map((row) => (
                   <tr key={`print_${row.key}_${row.epochMs}`}>
                     <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
                       {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
