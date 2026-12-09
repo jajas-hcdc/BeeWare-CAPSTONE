@@ -144,7 +144,7 @@ export default function App() {
   const { title, subtitle } = getHeaderInfo();
 
   return (
-    <div className="flex min-h-screen bg-slate-50 font-['Inter',sans-serif]">
+    <div className="flex min-h-screen bg-slate-50 font-['Inter',sans-serif] print:block print:min-h-0 print:bg-white">
       {/* Full-screen Loader Overlay during Logout / Auth transitions */}
       {authLoading && (
         <ScreenLoader message={authLoadingMessage || 'Signing out of Apiary Console...'} />
@@ -160,7 +160,7 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto h-screen">
+      <div className="flex-1 flex flex-col min-w-0 overflow-y-auto h-screen print:block print:h-auto print:overflow-visible">
         <Header 
           title={title} 
           subtitle={subtitle} 
@@ -184,7 +184,7 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 pb-12">
+        <main className="flex-1 pb-12 print:pb-0">
           {activeTab === 'dashboard' && <DashboardView onNavigate={(tab) => setActiveTab(tab)} />}
           {activeTab === 'users' && (isAdmin ? <UsersView /> : <DashboardView onNavigate={(tab) => setActiveTab(tab)} />)}
           {activeTab === 'hives' && <HivesView />}

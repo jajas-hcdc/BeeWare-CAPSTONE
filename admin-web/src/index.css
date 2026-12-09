@@ -47,9 +47,14 @@
   background: #94a3b8;
 }
 
-/* Clean print stylesheet for QR stickers & Audit reports */
+/* Clean print stylesheet for QR stickers & multi-page Audit / Tabular reports */
 @media print {
-  body {
+  @page {
+    margin: 12mm;
+  }
+  html, body {
+    height: auto !important;
+    overflow: visible !important;
     background: #ffffff !important;
     color: #000000 !important;
   }
@@ -58,5 +63,20 @@
   }
   .print-only {
     display: block !important;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    page-break-inside: auto;
+  }
+  thead {
+    display: table-header-group;
+  }
+  tfoot {
+    display: table-footer-group;
+  }
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

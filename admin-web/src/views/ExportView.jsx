@@ -1049,7 +1049,7 @@ export default function ExportView() {
       )}
 
       {/* ================= PRINT-ONLY OFFICIAL INSPECTION / TABULAR REPORT SHEET ================= */}
-      <div className="hidden print:block font-sans text-slate-900 p-8 space-y-6 max-w-4xl mx-auto bg-white">
+      <div className="hidden print:block font-sans text-slate-900 p-0 space-y-6 w-full bg-white">
         {printMode === 'tabular' ? (
           <>
             <div className="border-b-2 border-slate-900 pb-4 flex justify-between items-start">
