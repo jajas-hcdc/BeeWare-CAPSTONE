@@ -47,6 +47,43 @@ function formatManilaTime(epochMs) {
   });
 }
 
+const REPORT_START_MONTH = '2026-08';
+
+const MONTH_SHORT_TO_NUM = {
+  jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+  jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+};
+
+const FULL_MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+function getManilaMonthKey(epochMs, recordedDate = '') {
+  if (epochMs > 0) {
+    const parts = new Date(epochMs).toLocaleDateString('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    if (/^\d{4}-\d{2}/.test(parts)) return parts.slice(0, 7);
+  }
+  const m = (recordedDate || '').match(/([A-Za-z]{3})\s+\d{1,2},?\s+(\d{4})/);
+  if (m) {
+    const num = MONTH_SHORT_TO_NUM[m[1].toLowerCase()];
+    if (num) return `${m[2]}-${num}`;
+  }
+  return '';
+}
+
+function formatMonthLabel(monthKey) {
+  const [y, m] = monthKey.split('-');
+  const idx = parseInt(m, 10) - 1;
+  if (idx >= 0 && idx < 12) return `${FULL_MONTH_NAMES[idx]} ${y}`;
+  return monthKey;
+}
+
 function parseNumeric(val) {
   if (val === undefined || val === null || val === '') return null;
   const num = Number(val);
@@ -79,6 +116,7 @@ export default function ExportView() {
   const [selectedAuditHive, setSelectedAuditHive] = useState('BW-013230');
   // 'ALL' or a specific beehive's deviceId (for Tabular Activity & Incident Report card)
   const [selectedReportHive, setSelectedReportHive] = useState('BW-013230');
+  const [selectedReportMonth, setSelectedReportMonth] = useState('ALL');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [printMode, setPrintMode] = useState('audit'); // 'audit' | 'tabular'
   const [reportHistoryRecords, setReportHistoryRecords] = useState([]);
@@ -279,11 +317,13 @@ export default function ExportView() {
               freq: freqNum,
               condition: cond,
             });
+            const monthKey = getManilaMonthKey(epochMs, recordedDate);
             return {
               key: `${devId}_${k}`,
               hiveName: hive.name,
               deviceId: devId,
               epochMs,
+              monthKey,
               recordedDate,
               timestamp,
               temp: tempNum,
@@ -294,7 +334,8 @@ export default function ExportView() {
               isNotableIncident: eventMeta.isNotableIncident,
               summary: eventMeta.summary,
             };
-          });
+          })
+          .filter(r => !r.monthKey || r.monthKey >= REPORT_START_MONTH);
         rebuild();
       });
     });
@@ -311,12 +352,37 @@ export default function ExportView() {
     return beehiveOptions.find(h => h.deviceId === selectedReportHive) || beehiveOptions[0];
   }, [beehiveOptions, selectedReportHive]);
 
-  const selectedReportRecordCount = useMemo(() => {
-    if (selectedReportHive === 'ALL') {
-      return beehiveOptions.reduce((sum, h) => sum + (historyCountMap[h.deviceId] || 0), 0);
+  const reportMonthOptions = useMemo(() => {
+    const nowMonth = getManilaMonthKey(Date.now()) || '2026-12';
+    let maxMonth = nowMonth >= REPORT_START_MONTH ? nowMonth : REPORT_START_MONTH;
+    for (const r of reportHistoryRecords) {
+      if (r.monthKey && r.monthKey > maxMonth) maxMonth = r.monthKey;
     }
-    return historyCountMap[selectedReportHive] || 0;
-  }, [beehiveOptions, historyCountMap, selectedReportHive]);
+
+    const opts = [];
+    let [y, m] = REPORT_START_MONTH.split('-').map(Number);
+    const [endY, endM] = maxMonth.split('-').map(Number);
+    while (y < endY || (y === endY && m <= endM)) {
+      const key = `${y}-${String(m).padStart(2, '0')}`;
+      const count = reportHistoryRecords.filter(r => r.monthKey === key).length;
+      opts.push({ key, label: formatMonthLabel(key), count });
+      m++;
+      if (m > 12) {
+        m = 1;
+        y++;
+      }
+    }
+    return opts;
+  }, [reportHistoryRecords]);
+
+  const monthFilteredReportRecords = useMemo(() => {
+    if (selectedReportMonth === 'ALL') return reportHistoryRecords;
+    return reportHistoryRecords.filter(r => r.monthKey === selectedReportMonth);
+  }, [reportHistoryRecords, selectedReportMonth]);
+
+  const selectedReportRecordCount = useMemo(() => {
+    return monthFilteredReportRecords.length;
+  }, [monthFilteredReportRecords]);
 
   const activeCsvHiveObj = useMemo(() => {
     if (selectedCsvHive === 'ALL') return null;
@@ -555,10 +621,20 @@ export default function ExportView() {
 
   const visibleReportRows = useMemo(() => {
     if (reportFilterMode === 'incidents') {
-      return reportHistoryRecords.filter(r => r.isNotableIncident);
+      return monthFilteredReportRecords.filter(r => r.isNotableIncident);
     }
-    return reportHistoryRecords;
-  }, [reportHistoryRecords, reportFilterMode]);
+    return monthFilteredReportRecords;
+  }, [monthFilteredReportRecords, reportFilterMode]);
+
+  const selectedReportMonthLabel = useMemo(() => {
+    if (selectedReportMonth === 'ALL') {
+      const endLabel = reportMonthOptions.length > 0
+        ? reportMonthOptions[reportMonthOptions.length - 1].label
+        : 'December 2026';
+      return `All Months (Aug 2026 – ${endLabel})`;
+    }
+    return formatMonthLabel(selectedReportMonth);
+  }, [selectedReportMonth, reportMonthOptions]);
 
   const handlePrintDocument = (mode) => {
     setPrintMode(mode);
@@ -584,8 +660,9 @@ export default function ExportView() {
     const csvContent = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
     const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
     const slug = selectedReportHive === 'ALL' ? 'ALL_HIVES' : selectedReportHive;
-    downloadCsv(`beeware_incident_report_${slug}_${todayStr}.csv`, csvContent);
-    setStatusMsg(`Exported ${visibleReportRows.length} tabular report entries.`);
+    const monthSlug = selectedReportMonth === 'ALL' ? 'AUG_TO_PRESENT' : selectedReportMonth;
+    downloadCsv(`beeware_incident_report_${slug}_${monthSlug}_${todayStr}.csv`, csvContent);
+    setStatusMsg(`Exported ${visibleReportRows.length} tabular report entries (${selectedReportMonthLabel}).`);
     setTimeout(() => setStatusMsg(null), 4000);
   };
   const liveConfidence = parseNumeric(liveTelemetry?.confidence);
@@ -799,6 +876,24 @@ export default function ExportView() {
                   )}
                 </select>
               </div>
+              <div className="space-y-1">
+                <label htmlFor="tabular-report-month-select" className="block text-[11px] font-semibold text-slate-600">
+                  Select Month
+                </label>
+                <select
+                  id="tabular-report-month-select"
+                  value={selectedReportMonth}
+                  onChange={(e) => setSelectedReportMonth(e.target.value)}
+                  className="w-full text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:bg-white transition cursor-pointer"
+                >
+                  <option value="ALL">All Months (Since Aug 2026)</option>
+                  {reportMonthOptions.map(m => (
+                    <option key={m.key} value={m.key}>
+                      {m.label} ({m.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <button
@@ -827,12 +922,26 @@ export default function ExportView() {
                       : `${activeReportHiveObj?.name || selectedReportHive} (${selectedReportHive})`}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Timestamped detection summaries ({visibleReportRows.length} entries shown)
+                    {selectedReportMonthLabel} • Timestamped detection summaries ({visibleReportRows.length} entries shown)
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  aria-label="Filter report month"
+                  value={selectedReportMonth}
+                  onChange={(e) => setSelectedReportMonth(e.target.value)}
+                  className="text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-amber-500/30 cursor-pointer"
+                >
+                  <option value="ALL">All Months (Since Aug 2026)</option>
+                  {reportMonthOptions.map(m => (
+                    <option key={m.key} value={m.key}>
+                      {m.label} ({m.count})
+                    </option>
+                  ))}
+                </select>
+
                 <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
                   <button
                     type="button"
@@ -843,7 +952,7 @@ export default function ExportView() {
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    All Readings ({reportHistoryRecords.length})
+                    All Readings ({monthFilteredReportRecords.length})
                   </button>
                   <button
                     type="button"
@@ -854,7 +963,7 @@ export default function ExportView() {
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Alerts Only ({reportHistoryRecords.filter(r => r.isNotableIncident).length})
+                    Alerts Only ({monthFilteredReportRecords.filter(r => r.isNotableIncident).length})
                   </button>
                 </div>
 
@@ -955,6 +1064,7 @@ export default function ExportView() {
                 </p>
               </div>
               <div className="text-right text-xs font-mono">
+                <span className="font-bold text-slate-800">MONTH:</span> {selectedReportMonthLabel}<br />
                 <span className="font-bold text-slate-800">FILTER:</span> {reportFilterMode === 'incidents' ? 'Alerts Only' : 'All Readings'}<br />
                 <span className="text-slate-500">PRINTED: {new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}</span>
               </div>
