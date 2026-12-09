@@ -204,9 +204,9 @@ class NotificationService {
   bool _isEmergencyDialogShowing = false;
   DateTime? _lastQueenAbsentNotifiedAt;
 
-  /// Tracks the active anomaly notification category shown per device key so
-  /// duplicate triggers (e.g. pull-to-refresh, periodic polling, or cloud FCM push
-  /// for the same active anomaly) only produce a single notification until resolved.
+  /// Tracks each active anomaly notification category shown per device key so
+  /// concurrent anomalies (e.g. high_humidity + queen_absent) don't overwrite each other,
+  /// while duplicate triggers for the same active anomaly only produce one notification.
   final Map<String, ({String category, DateTime timestamp})> _lastNotifiedByDevice = {};
 
   /// Extracts a normalized device/hive key (e.g. "BW-08266C") from payload, title, or body.
@@ -277,24 +277,21 @@ class NotificationService {
   /// anomalies do not re-trigger duplicate notifications on cold start.
   void restoreDispatchedState(String deviceOrHiveId, String category) {
     final key = extractDeviceKey(payload: deviceOrHiveId, title: '', body: '');
-    _lastNotifiedByDevice[key] ??= (category: category, timestamp: DateTime.now());
+    _lastNotifiedByDevice['${key}_$category'] ??= (category: category, timestamp: DateTime.now());
   }
 
   /// Clears the deduplication state for a device once its anomaly is resolved,
   /// allowing future anomalies to notify immediately.
   void clearDeviceNotificationState(String deviceOrHiveId) {
     final key = extractDeviceKey(payload: deviceOrHiveId, title: '', body: '');
-    _lastNotifiedByDevice.remove(key);
+    _lastNotifiedByDevice.removeWhere((k, _) => k.startsWith('${key}_'));
   }
 
   /// Clears the deduplication state for a specific anomaly category on a device
   /// (e.g. clearing 'sensor_not_detected' as soon as the microphone detects > 0 Hz).
   void clearDeviceCategoryState(String deviceOrHiveId, String category) {
     final key = extractDeviceKey(payload: deviceOrHiveId, title: '', body: '');
-    final existing = _lastNotifiedByDevice[key];
-    if (existing != null && existing.category == category) {
-      _lastNotifiedByDevice.remove(key);
-    }
+    _lastNotifiedByDevice.remove('${key}_$category');
   }
 
   /// Cancels all active system push notifications in the device status bar / tray.
@@ -401,8 +398,8 @@ class NotificationService {
         return;
       }
 
-      final previous = _lastNotifiedByDevice[deviceKey];
-      if (previous != null && previous.category == category) {
+      final dedupKey = '${deviceKey}_$category';
+      if (_lastNotifiedByDevice.containsKey(dedupKey)) {
         debugPrint(
           '🔕 [BeeWare] Suppressed duplicate notification for $deviceKey ($category): "$title"',
         );
@@ -417,7 +414,7 @@ class NotificationService {
         );
         return;
       }
-      _lastNotifiedByDevice[deviceKey] = (category: category, timestamp: now);
+      _lastNotifiedByDevice[dedupKey] = (category: category, timestamp: now);
       if (category == 'queen_absent') {
         _lastQueenAbsentNotifiedAt = now;
       }
@@ -437,15 +434,30 @@ class NotificationService {
     // On Android, Queen Absent triggers our native Queen Absent Alert screen overlay
     // + looping queen_absent_alert.mp3 alarm directly over the Home screen / any app
     // WITHOUT opening or popping up the BeeWare app itself.
-    if (isQueenAbsentEmergency && canShowSystemPush && !kIsWeb && Platform.isAndroid) {
+    if (isQueenAbsentEmergency &&
+        (canShowSystemPush || canShowInAppBanner) &&
+        !kIsWeb &&
+        Platform.isAndroid) {
       try {
-        await _emergencyChannel.invokeMethod('showQueenAbsentOverlay', <String, dynamic>{
-          'title': title,
-          'body': body,
-        });
+        final bool overlayDisplayed = await _emergencyChannel.invokeMethod<bool>(
+              'showQueenAbsentOverlay',
+              <String, dynamic>{
+                'title': title,
+                'body': body,
+              },
+            ) ??
+            true;
         debugPrint(
-          '🚨 [BeeWare] Native Queen Absent Alert screen overlay triggered ($deviceKey): "$title" - "$body"',
+          '🚨 [BeeWare] Native Queen Absent Alert alarm triggered ($deviceKey, overlay=$overlayDisplayed): "$title" - "$body"',
         );
+        if (!overlayDisplayed && canShowInAppBanner && rootNavigatorKey.currentContext != null) {
+          _showQueenAbsentEmergencyDialog(
+            title: title,
+            body: body,
+            notifId: notifId,
+            notifTag: notifTag,
+          );
+        }
         return;
       } catch (e) {
         debugPrint('⚠️ [BeeWare] Native overlay channel unavailable, using fallback notification: $e');
@@ -600,6 +612,7 @@ class NotificationService {
 
     Future<void> silenceAlarm() async {
       try {
+        await dismissEmergencyOverlay();
         await _notificationsPlugin.cancel(id: notifId, tag: notifTag);
         await _notificationsPlugin.cancel(id: notifId);
       } catch (e) {

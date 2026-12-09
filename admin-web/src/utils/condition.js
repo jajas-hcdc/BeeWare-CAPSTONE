@@ -90,3 +90,95 @@ export function getConditionInfo(condition, freq) {
     status: 'nominal'
   };
 }
+
+function normalizeEpochMs(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 1700000000000 && n >= 1700000000 ? n * 1000 : n;
+}
+
+/**
+ * Applies a 3-consecutive-calm-clip hysteresis guard:
+ * Once a verified Queen Absent (300-499 Hz) clip occurs, holds 'Queen Absent'
+ * until at least `calmRequired` (default 3) consecutive calm clips occur.
+ */
+export function getHysteresisConditionInfo(
+  liveCondition,
+  liveFreq,
+  historyItems = [],
+  calmRequired = 3,
+  liveEpoch = 0
+) {
+  const liveInfo = getConditionInfo(liveCondition, liveFreq);
+  if (
+    liveInfo.label === 'No Buzz Detected' ||
+    liveInfo.label === 'Queen Absent' ||
+    liveInfo.label === 'Queen Rejected'
+  ) {
+    return {
+      ...liveInfo,
+      heldByHysteresis: false,
+      calmRecoveryCount: 0,
+      requiredRecoveryCount: calmRequired,
+    };
+  }
+
+  if (!Array.isArray(historyItems) || historyItems.length === 0) {
+    return {
+      ...liveInfo,
+      heldByHysteresis: false,
+      calmRecoveryCount: calmRequired,
+      requiredRecoveryCount: calmRequired,
+    };
+  }
+
+  const ordered = historyItems
+    .filter(item => item && typeof item === 'object')
+    .map((item, idx) => ({
+      item,
+      epoch: normalizeEpochMs(item.epoch ?? item.createdAt ?? item.created_at),
+      idx,
+    }))
+    .sort((a, b) => (b.epoch !== a.epoch ? b.epoch - a.epoch : a.idx - b.idx));
+
+  let calmStreak = 0;
+  const normLiveEpoch = normalizeEpochMs(liveEpoch);
+  if (
+    ordered.length === 0 ||
+    (normLiveEpoch > 1700000000000 &&
+      ordered[0].epoch > 1700000000000 &&
+      normLiveEpoch > ordered[0].epoch + 60000)
+  ) {
+    calmStreak = 1;
+  }
+
+  for (const entry of ordered) {
+    const it = entry.item;
+    const itemFreq = it.freq ?? it.frequency ?? it.frequency_hz ?? it.pitch;
+    const itemCond = it.conditionLabel ?? it.condition;
+    const itemInfo = getConditionInfo(itemCond, itemFreq);
+
+    if (itemInfo.label === 'No Buzz Detected') {
+      continue;
+    }
+    if (itemInfo.label === 'Queen Absent') {
+      return {
+        ...getConditionInfo('Queen Absent', null),
+        heldByHysteresis: true,
+        calmRecoveryCount: calmStreak,
+        requiredRecoveryCount: calmRequired,
+      };
+    }
+    calmStreak++;
+    if (calmStreak >= calmRequired) {
+      break;
+    }
+  }
+
+  return {
+    ...liveInfo,
+    heldByHysteresis: false,
+    calmRecoveryCount: calmStreak,
+    requiredRecoveryCount: calmRequired,
+  };
+}

@@ -3,7 +3,7 @@ import { ref, onValue, query, limitToLast } from 'firebase/database';
 import { rtdb } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { getNodeWatchdogStatus } from '../utils/heartbeat';
-import { getConditionInfo } from '../utils/condition';
+import { getConditionInfo, getHysteresisConditionInfo } from '../utils/condition';
 import {
   ArrowLeft,
   QrCode,
@@ -341,9 +341,10 @@ export default function HiveDetailView({ hive, onBack, onShowQr }) {
   const isLowTempAlert = !isTempNotDetected && currentTemp > 0 && currentTemp <= 25.0;
   const isHighTempAlert = !isTempNotDetected && currentTemp >= 85.0;
 
+  const hysteresisSource = audioClips.length > 0 ? audioClips : historyRecords;
   const conditionLabel = isAnyNoBuzz
     ? 'No Buzz Detected'
-    : getConditionInfo(rawCondition, pitchHz).label;
+    : getHysteresisConditionInfo(rawCondition, pitchHz, hysteresisSource, 3, telemetry?.epoch || telemetry?.created_at || 0).label;
   const healthScore = isAcousticNotDetected ? 0 : rawHealth;
 
   // Overview contextual descriptions matching Flutter app

@@ -116,6 +116,24 @@ void main() async {
       debugPrint('🔕 [BeeWare] Ignored FCM notification for unplugged/offline device: $targetDevice');
       return;
     }
+    // Discard delayed Queen Absent FCM pushes that arrive after live telemetry already recovered to Queen Present
+    final isFcmQueenAbsent = (message.data['category']?.toString().toLowerCase() == 'queen_absent') ||
+        (title.toString().toLowerCase().contains('absent') &&
+            !title.toString().toLowerCase().contains('temp') &&
+            !title.toString().toLowerCase().contains('hum') &&
+            !title.toString().toLowerCase().contains('0 hz'));
+    if (isFcmQueenAbsent) {
+      final liveHive = HiveService().getHiveByDeviceId(targetDevice);
+      final int sentMs = message.sentTime?.millisecondsSinceEpoch ?? 0;
+      if (liveHive != null &&
+          !liveHive.queenAbsentDetected &&
+          liveHive.conditionLabel == 'Queen Present' &&
+          sentMs > 0 &&
+          (liveHive.lastAudioCreatedAt ?? 0) > sentMs) {
+        debugPrint('🔕 [BeeWare] Ignored stale Queen Absent FCM echo superseded by newer Queen Present reading ($targetDevice)');
+        return;
+      }
+    }
     NotificationService().showNotification(
       title: title,
       body: body,

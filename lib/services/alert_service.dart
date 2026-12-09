@@ -269,10 +269,15 @@ class AlertService extends ChangeNotifier {
       }
       final dispatchedKeys = prefs.getStringList('beeware_dispatched_alert_keys');
       if (dispatchedKeys != null) {
-        _dispatchedNotificationIds.addAll(dispatchedKeys);
+        // Do not restore stale prior-session Queen Absent / Queen Rejected keys so live detection
+        // always fires if the app opens with an active Queen Absent state (unless already dispatched this session).
+        final nonColonyKeys = dispatchedKeys
+            .where((k) => !k.endsWith('_queen_absent') && !k.endsWith('_queen_rejected'))
+            .toList();
+        _dispatchedNotificationIds.addAll(nonColonyKeys);
         // Seed NotificationService dedup state for keys already dispatched so incoming
         // Render FCM echoes or secondary checks after restart don't re-alert immediately.
-        for (final key in dispatchedKeys) {
+        for (final key in nonColonyKeys) {
           final sepIdx = key.indexOf('_');
           if (sepIdx > 0 && sepIdx < key.length - 1) {
             final dev = key.substring(0, sepIdx);
@@ -472,6 +477,16 @@ class AlertService extends ChangeNotifier {
         NotificationService().clearDeviceCategoryState(deviceKey, 'high_humidity');
       }
 
+      // If colony condition recovers to non-alert (3 consecutive calm clips -> Queen Present),
+      // clear Queen Absent / Queen Rejected suppression & dismissal state so any future Queen Absent detection fires again.
+      if (isOnline && !h.isAlert && !h.queenAbsentDetected && !h.queenRejectedDetected) {
+        _dismissedAlertIds.remove('hive_alert_${h.id}');
+        _dispatchedNotificationIds.remove('${deviceKey}_queen_absent');
+        _dispatchedNotificationIds.remove('${deviceKey}_queen_rejected');
+        NotificationService().clearDeviceCategoryState(deviceKey, 'queen_absent');
+        NotificationService().clearDeviceCategoryState(deviceKey, 'queen_rejected');
+      }
+
       if (isTempNotDetected) {
         final alertId = 'sensor_temp_not_detected_${h.id}';
         if (!seenIds.contains(alertId) && !_dismissedAlertIds.contains(alertId)) {
@@ -608,7 +623,8 @@ class AlertService extends ChangeNotifier {
               h.alertMessage.toLowerCase().contains('0 hz'));
 
       if (!isDuplicateAcousticAlert &&
-          h.isAlert &&
+          !isAcousticNotDetected &&
+          (h.isAlert || h.queenAbsentDetected || h.queenRejectedDetected) &&
           (h.alertSeverity.toLowerCase() == 'critical' ||
               h.alertSeverity.toLowerCase() == 'warning' ||
               h.queenAbsentDetected ||

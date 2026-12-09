@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:beeware_app/models/audio_recording_model.dart';
 import 'package:beeware_app/models/hive_data.dart';
 import 'package:beeware_app/services/alert_service.dart';
 import 'package:beeware_app/services/audio_processor.dart';
+import 'package:beeware_app/services/audio_service.dart';
 import 'package:beeware_app/services/backend_service.dart';
 import 'package:beeware_app/services/hive_service.dart';
 import 'package:beeware_app/services/notification_service.dart';
@@ -1035,6 +1037,122 @@ void main() {
       expect(updated.queenAbsentDetected, isTrue);
       expect(updated.isAlert, isTrue);
       expect(triggeredTitles.any((t) => t.toLowerCase().contains('absent')), isTrue);
+
+      await sub.cancel();
+    });
+
+    test('3-clip hysteresis holds Queen Absent across 1-2 calm clips and alarm re-triggers after 3 consecutive calm clips', () async {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      AudioRecordingModel makeClip(String id, int minutesAgo, int hz, String cond) {
+        final ep = nowMs - minutesAgo * 60 * 1000;
+        return AudioRecordingModel(
+          id: id,
+          deviceId: 'BW-HYST-01',
+          slot: 0,
+          frequency: hz,
+          condition: cond,
+          temperature: 30.0,
+          humidity: 91.3,
+          timestamp: '$minutesAgo min ago',
+          createdAt: ep,
+        );
+      }
+
+      // 1 calm clip (132 Hz) after 468 Hz roar -> still Queen Absent
+      final oneCalm = [
+        makeClip('s4', 1, 132, 'Queen Present'),
+        makeClip('s3', 6, 468, 'Queen Absent'),
+        makeClip('s2', 11, 352, 'Queen Absent'),
+      ];
+      expect(AudioService.resolveHysteresisCondition(oneCalm), 'Queen Absent');
+
+      // 2 calm clips (110 Hz, 132 Hz) after 468 Hz roar -> still Queen Absent
+      final twoCalm = [
+        makeClip('s0', 1, 110, 'Queen Present'),
+        makeClip('s4', 6, 132, 'Queen Present'),
+        makeClip('s3', 11, 468, 'Queen Absent'),
+      ];
+      expect(AudioService.resolveHysteresisCondition(twoCalm), 'Queen Absent');
+
+      // 3 consecutive calm clips -> recovers to Queen Present
+      final threeCalm = [
+        makeClip('s1', 1, 115, 'Queen Present'),
+        makeClip('s0', 6, 110, 'Queen Present'),
+        makeClip('s4', 11, 132, 'Queen Present'),
+        makeClip('s3', 16, 468, 'Queen Absent'),
+      ];
+      expect(AudioService.resolveHysteresisCondition(threeCalm), 'Queen Present');
+
+      // Verify AlertService alarm fires -> clears after 3-clip recovery -> re-fires on next Queen Absent even at 91.3% humidity
+      final triggeredAbsentAlerts = <String>[];
+      final sub = alertService.onAlertTriggered.listen((a) {
+        if (a.title.toLowerCase().contains('absent')) {
+          triggeredAbsentAlerts.add(a.title);
+        }
+      });
+
+      hiveService.addHive(
+        HiveData(
+          id: 'hive_hyst_test',
+          name: 'Hysteresis Hive',
+          deviceId: 'BW-HYST-01',
+          conditionLabel: 'Queen Present',
+          confidence: 95,
+          healthScore: 95,
+          temperature: '30.0',
+          humidity: '91',
+          acoustic: '117 Hz',
+          acousticStatus: 'Normal',
+          updated: 'Just now',
+          wifiStatus: 'Connected',
+          isAlert: false,
+          alertLabel: 'Queen Present',
+          alertMessage: 'Nominal',
+          lastAudioCreatedAt: nowMs,
+        ),
+      );
+
+      // Cycle 1: Queen Absent (468 Hz)
+      hiveService.applyAiModelPrediction(
+        deviceId: 'BW-HYST-01',
+        recordingEpoch: nowMs + 1000,
+        prediction: 'Queen Absent',
+        confidence: 95,
+        frequencyHz: 468,
+        temperature: 30.0,
+        humidity: 91.3,
+      );
+      alertService.refreshFromCloud();
+      await Future.delayed(Duration.zero);
+      expect(triggeredAbsentAlerts.length, 1);
+
+      // Cycle 2: Full 3-clip recovery to Queen Present while humidity stays >= 85% (91.3%)
+      hiveService.applyAiModelPrediction(
+        deviceId: 'BW-HYST-01',
+        recordingEpoch: nowMs + 2000,
+        prediction: 'Queen Present',
+        confidence: 95,
+        frequencyHz: 115,
+        temperature: 30.0,
+        humidity: 91.3,
+      );
+      alertService.refreshFromCloud();
+      await Future.delayed(Duration.zero);
+      expect(hiveService.getHiveById('hive_hyst_test')!.queenAbsentDetected, isFalse);
+
+      // Cycle 3: Subsequent Queen Absent (352 Hz) must fire the alarm again
+      hiveService.applyAiModelPrediction(
+        deviceId: 'BW-HYST-01',
+        recordingEpoch: nowMs + 3000,
+        prediction: 'Queen Absent',
+        confidence: 95,
+        frequencyHz: 352,
+        temperature: 30.0,
+        humidity: 91.3,
+      );
+      alertService.refreshFromCloud();
+      await Future.delayed(Duration.zero);
+      expect(triggeredAbsentAlerts.length, 2);
 
       await sub.cancel();
     });

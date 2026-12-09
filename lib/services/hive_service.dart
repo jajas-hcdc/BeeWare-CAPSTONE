@@ -1049,15 +1049,30 @@ class HiveService extends ChangeNotifier {
 
       // Extract condition label & confidence if pushed by ESP32 / cloud, or from TFLite model inference
       final cachedAi = _latestModelPredictions[cleanDevId];
+      final bool isFreshTelemetryOverStaleAi = cachedAi == null ||
+          (telemetryEpoch > 1700000000000 && telemetryEpoch > cachedAi.epoch + 60000);
       String? condLabel = (latest['conditionLabel'] ?? latest['queen_status']) as String?;
       if ((!hasAcoustic || freqHz < 80) &&
           (condLabel == null || condLabel == 'Queen Present' || condLabel == 'Normal' || condLabel.isEmpty)) {
         condLabel = 'No Buzz Detected';
+      } else if (hasAcoustic && freqHz >= 300 && freqHz < 500 && isFreshTelemetryOverStaleAi) {
+        condLabel = 'Queen Absent';
       } else if (hasAcoustic && freqHz >= 80 && cachedAi != null && !cachedAi.conditionLabel.toLowerCase().contains('no buzz')) {
         condLabel = cachedAi.conditionLabel;
       } else if (hasAcoustic && freqHz >= 80 && freqHz <= 260) {
-        // A frequency between 90 to 260 Hz (Mel Bands 4-12) combined with standard hive harmonics indicates Queen Present
-        condLabel = 'Queen Present';
+        // Hold Queen Absent until 3 consecutive calm (80-260 Hz) clips confirm recovery
+        if (cachedClips.isNotEmpty &&
+            AudioService.resolveHysteresisCondition(
+                  cachedClips,
+                  overrideLatestFreqHz: freqHz,
+                  overrideLatestEpoch: telemetryEpoch,
+                ) ==
+                'Queen Absent') {
+          condLabel = 'Queen Absent';
+        } else {
+          // A frequency between 90 to 260 Hz (Mel Bands 4-12) combined with standard hive harmonics indicates Queen Present
+          condLabel = 'Queen Present';
+        }
       } else if (hasAcoustic && freqHz >= 500 && cachedAi == null) {
         // Frequencies >= 500 Hz (500-1000+ Hz) are above the biological honeybee fundamental range (caused by crickets/rain).
         // Do not let an unverified >= 500 Hz zero-crossing spike trigger a false Queen Absent alert.
@@ -1372,6 +1387,7 @@ class HiveService extends ChangeNotifier {
     double? temperature,
     double? humidity,
     String? trigger,
+    bool isHysteresisHeld = false,
   }) {
     if (frequencyHz <= 0) return;
     final cleanDevId = deviceId.trim().toUpperCase();
@@ -1393,13 +1409,15 @@ class HiveService extends ChangeNotifier {
     }
 
     final bool isSub90NoBuzz = effectiveHz < 80 || prediction.toLowerCase().contains('no buzz');
-    final String sanitizedPred = (effectiveHz >= 500 && prediction.toLowerCase().contains('absent'))
+    final String sanitizedPred = (!isHysteresisHeld && effectiveHz >= 500 && prediction.toLowerCase().contains('absent'))
         ? 'Queen Present'
         : prediction;
     final String effectivePred = isSub90NoBuzz ? 'No Buzz Detected' : sanitizedPred;
     final String explanationText = isSub90NoBuzz
         ? '⚠️ No Buzz Detected ($effectiveHz Hz is below the 80 Hz acoustic threshold).'
-        : 'BeeWare CNN TFLite Model (1,275-sample dataset) + INMP441 ($effectiveHz Hz) classified colony state as $effectivePred ($confidence% confidence).';
+        : (isHysteresisHeld && effectivePred == 'Queen Absent'
+            ? 'Queen Absent held by 3-clip stability guard (awaiting 3 consecutive calm clips; latest clip $effectiveHz Hz).'
+            : 'BeeWare CNN TFLite Model (1,275-sample dataset) + INMP441 ($effectiveHz Hz) classified colony state as $effectivePred ($confidence% confidence).');
 
     _latestModelPredictions[cleanDevId] = (
       epoch: recordingEpoch,

@@ -4,7 +4,7 @@ import { collection, onSnapshot } from 'firebase/firestore';
 import { rtdb, db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { getNodeWatchdogStatus } from '../utils/heartbeat';
-import { getConditionInfo } from '../utils/condition';
+import { getConditionInfo, getHysteresisConditionInfo } from '../utils/condition';
 import { 
   Activity, 
   Volume2, 
@@ -341,9 +341,10 @@ export default function DashboardView({ onNavigate }) {
     // Health Score extraction
     let sNum = liveTel?.healthScore || hive.healthScore || 90;
 
-    // Condition extraction
+    // Condition extraction with 3-consecutive-calm-clip hysteresis
     const rawCond = liveTel?.conditionLabel || hive.conditionLabel || 'Queen Present';
-    const condInfo = getConditionInfo(rawCond, fNum);
+    const liveEpoch = liveTel?.epoch || liveTel?.created_at || 0;
+    const condInfo = getHysteresisConditionInfo(rawCond, fNum, historyMap[devId] || [], 3, liveEpoch);
 
     return {
       hive,
@@ -399,7 +400,8 @@ export default function DashboardView({ onNavigate }) {
       ? `${liveTel.frequency} Hz` 
       : (liveTel?.acoustic || hive.acoustic || '102 Hz');
     const rawDevCondition = liveTel?.conditionLabel || hive.conditionLabel || 'Queen Present';
-    const condInfo = getConditionInfo(rawDevCondition, devFreq);
+    const liveDevEpoch = liveTel?.epoch || liveTel?.created_at || 0;
+    const condInfo = getHysteresisConditionInfo(rawDevCondition, devFreq, historyMap[devId] || [], 3, liveDevEpoch);
     
     const watchdog = getNodeWatchdogStatus(liveTel || hive);
     const rssi = liveTel?.wifi_rssi || -65;

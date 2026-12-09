@@ -1,5 +1,5 @@
 {
-  "latestVersion": "1.20",
-  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.20/BeeWare-v1.20.apk",
-  "releaseNotes": "Properly classifies verified 300-499 Hz queenless roar audio clips as Queen Absent, plus direct in-app APK updates."
+  "latestVersion": "1.21",
+  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.21/BeeWare-v1.21.apk",
+  "releaseNotes": "Holds Queen Absent until 3 consecutive calm clips confirm recovery, fixes Queen Absent alarm recovery & overlay fallback, and syncs web dashboard hysteresis."
 }

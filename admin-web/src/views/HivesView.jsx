@@ -30,13 +30,14 @@ import {
   StickyNote
 } from 'lucide-react';
 import { getNodeWatchdogStatus } from '../utils/heartbeat';
-import { getConditionInfo } from '../utils/condition';
+import { getConditionInfo, getHysteresisConditionInfo } from '../utils/condition';
 import HiveDetailView from './HiveDetailView';
 
 export default function HivesView() {
   const { isAdmin } = useAuth();
   const [hives, setHives] = useState([]);
   const [telemetryMap, setTelemetryMap] = useState({});
+  const [historyMap, setHistoryMap] = useState({});
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isNewYardModalOpen, setIsNewYardModalOpen] = useState(false);
   const [selectedQrHive, setSelectedQrHive] = useState(null);
@@ -84,6 +85,30 @@ export default function HivesView() {
         }
       });
       unsubs.push(unsub);
+
+      const histRef = ref(rtdb, `telemetry_history/${devId}`);
+      const unsubHist = onValue(histRef, (snap) => {
+        if (snap.exists()) {
+          const val = snap.val();
+          const pts = [];
+          Object.keys(val).forEach(key => {
+            const item = val[key];
+            if (item && typeof item === 'object') {
+              let epoch = item.epoch || item.createdAt || item.created_at || 0;
+              if (epoch > 0 && epoch < 1700000000000 && epoch >= 1700000000) {
+                epoch *= 1000;
+              }
+              pts.push({
+                epoch,
+                freq: parseInt(item.frequency || item.frequency_hz) || 0,
+                condition: item.conditionLabel || item.condition,
+              });
+            }
+          });
+          setHistoryMap(prev => ({ ...prev, [devId]: pts }));
+        }
+      });
+      unsubs.push(unsubHist);
     });
 
     return () => {
@@ -454,7 +479,7 @@ export default function HivesView() {
             const live = telemetryMap[h.deviceId];
             const rawC = live?.conditionLabel || h.conditionLabel || 'Queen Present';
             const rawF = live?.frequency || h.acoustic;
-            const info = getConditionInfo(rawC, rawF);
+            const info = getHysteresisConditionInfo(rawC, rawF, historyMap[h.deviceId] || [], 3, live?.epoch || live?.created_at || 0);
             return !info.isAlert;
           }).length;
           const queenPercent = totalInYard > 0 ? Math.round((queenPresentCount / totalInYard) * 100) : 100;
@@ -550,7 +575,7 @@ export default function HivesView() {
                     : '102 Hz';
 
                   const rawCond = live?.conditionLabel || h.conditionLabel || 'Queen Present';
-                  const condInfo = getConditionInfo(rawCond, freqRaw);
+                  const condInfo = getHysteresisConditionInfo(rawCond, freqRaw, historyMap[devId] || [], 3, live?.epoch || live?.created_at || 0);
                   const nodeWatchdog = getNodeWatchdogStatus(live || h);
 
                   return (

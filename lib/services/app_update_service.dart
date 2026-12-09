@@ -31,7 +31,7 @@ class AppUpdateDownloadCancelled implements Exception {
 }
 
 class AppUpdateService {
-  static const String currentVersion = '1.20';
+  static const String currentVersion = '1.21';
 
   static const String _githubReleasesUrl =
       'https://api.github.com/repos/jajas-hcdc/BeeWare-CAPSTONE/releases';

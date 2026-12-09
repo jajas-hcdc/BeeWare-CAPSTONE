@@ -176,6 +176,77 @@ class AudioService extends ChangeNotifier {
     return 0;
   }
 
+  /// Required number of consecutive calm (80-260 Hz or >= 500 Hz) clips before
+  /// clearing a Queen Absent state back to Queen Present.
+  static const int kCalmRecoveryClipsRequired = 3;
+
+  /// Evaluates the newest-first audio clip ring buffer and holds 'Queen Absent'
+  /// until [calmRequired] consecutive calm clips are observed, preventing a single
+  /// quiet snapshot between queenless roar bursts from resetting status.
+  static String resolveHysteresisCondition(
+    List<AudioRecordingModel> clips, {
+    int? overrideLatestFreqHz,
+    int? overrideLatestEpoch,
+    int calmRequired = kCalmRecoveryClipsRequired,
+  }) {
+    final ordered = List<AudioRecordingModel>.from(clips)
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    if (ordered.isEmpty) {
+      if (overrideLatestFreqHz != null) {
+        if (overrideLatestFreqHz < 80) return 'No Buzz Detected';
+        if (overrideLatestFreqHz >= 300 && overrideLatestFreqHz < 500) return 'Queen Absent';
+      }
+      return 'Queen Present';
+    }
+
+    int calmStreak = 0;
+
+    // Include an incoming live telemetry reading if it is newer than the newest cached clip
+    if (overrideLatestFreqHz != null &&
+        overrideLatestEpoch != null &&
+        overrideLatestEpoch > 1700000000000 &&
+        overrideLatestEpoch > ordered.first.createdAt + 60000) {
+      if (overrideLatestFreqHz < 80) return 'No Buzz Detected';
+      if (overrideLatestFreqHz >= 300 && overrideLatestFreqHz < 500) return 'Queen Absent';
+      calmStreak++;
+    } else {
+      final newest = ordered.first;
+      final newestLower = newest.condition.toLowerCase();
+      if (newest.frequency < 80 || newestLower.contains('no buzz')) {
+        return 'No Buzz Detected';
+      }
+      if (newestLower.contains('rejected')) {
+        return 'Queen Rejected';
+      }
+    }
+
+    for (final c in ordered) {
+      final lower = c.condition.toLowerCase();
+      final bool isSilent = c.frequency < 80 || lower.contains('no buzz');
+      if (isSilent) continue;
+
+      final bool isCalmBand = (c.frequency >= 80 && c.frequency <= 260) || c.frequency >= 500;
+      final bool isAbsentBand = c.frequency >= 300 && c.frequency < 500 && !lower.contains('rejected');
+      final bool isClipAbsent = isAbsentBand || (lower.contains('absent') && !isCalmBand);
+
+      if (isClipAbsent) {
+        return 'Queen Absent';
+      }
+
+      calmStreak++;
+      if (calmStreak >= calmRequired) {
+        break;
+      }
+    }
+
+    final newestCond = ordered.first.condition.trim();
+    if (newestCond.isEmpty || newestCond.toLowerCase().contains('absent')) {
+      return 'Queen Present';
+    }
+    return newestCond;
+  }
+
   /// Real-time sync when a new telemetry packet reports an audio recording event
   void syncFromTelemetry({
     required String deviceId,
@@ -324,11 +395,14 @@ class AudioService extends ChangeNotifier {
     final trimmed = <AudioRecordingModel>[...liveSlots, ...pinnedEvents]
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
+    int? newestConfidence;
+
     // Run on-device TFLite model (assets/beeware_model.tflite) & FFT frequency extraction across ESP32 audio clips
     for (int i = 0; i < trimmed.length; i++) {
       final clip = trimmed[i];
       if (clip.id.startsWith('event_')) {
         // Keep preserved 300+ Hz queenless event recordings untouched
+        if (i == 0) newestConfidence = 90;
         continue;
       }
       final cacheKey = '$cleanId:${clip.id}:${clip.createdAt}';
@@ -342,18 +416,8 @@ class AudioService extends ChangeNotifier {
           frequency: prevInferred.frequencyHz,
           condition: prevInferred.condition,
         );
-        if (i == 0 && prevInferred.frequencyHz > 0) {
-          HiveService().applyAiModelPrediction(
-            deviceId: cleanId,
-            recordingEpoch: clip.createdAt,
-            prediction: prevInferred.condition,
-            confidence: prevInferred.confidence,
-            frequencyHz: prevInferred.frequencyHz,
-            recordedTime: clip.formattedRecordedTime,
-            temperature: clip.temperature,
-            humidity: clip.humidity,
-            trigger: clip.triggerLabel,
-          );
+        if (i == 0) {
+          newestConfidence = prevInferred.confidence;
         }
         continue;
       }
@@ -414,18 +478,8 @@ class AudioService extends ChangeNotifier {
           condition: 'No Buzz Detected',
           confidence: 60,
         );
-        if (i == 0 && effectiveHz > 0) {
-          HiveService().applyAiModelPrediction(
-            deviceId: cleanId,
-            recordingEpoch: clip.createdAt,
-            prediction: 'No Buzz Detected',
-            confidence: 60,
-            frequencyHz: effectiveHz,
-            recordedTime: clip.formattedRecordedTime,
-            temperature: clip.temperature,
-            humidity: clip.humidity,
-            trigger: clip.triggerLabel,
-          );
+        if (i == 0) {
+          newestConfidence = 60;
         }
       } else {
         final bool isCalmWorkerHz = (effectiveHz >= 80 && effectiveHz <= 260) || effectiveHz >= 500;
@@ -505,19 +559,28 @@ class AudioService extends ChangeNotifier {
         }
 
         if (i == 0) {
-          HiveService().applyAiModelPrediction(
-            deviceId: cleanId,
-            recordingEpoch: clip.createdAt,
-            prediction: resolvedCondition,
-            confidence: resolvedConfidence,
-            frequencyHz: effectiveHz,
-            recordedTime: clip.formattedRecordedTime,
-            temperature: clip.temperature,
-            humidity: clip.humidity,
-            trigger: clip.triggerLabel,
-          );
+          newestConfidence = resolvedConfidence;
         }
       }
+    }
+
+    if (trimmed.isNotEmpty && trimmed.first.frequency > 0) {
+      final newestClip = trimmed.first;
+      final colonyCondition = resolveHysteresisCondition(trimmed);
+      final bool isHysteresisHeld = colonyCondition == 'Queen Absent' &&
+          !newestClip.condition.toLowerCase().contains('absent');
+      HiveService().applyAiModelPrediction(
+        deviceId: cleanId,
+        recordingEpoch: newestClip.createdAt,
+        prediction: colonyCondition,
+        confidence: isHysteresisHeld ? 90 : (newestConfidence ?? 90),
+        frequencyHz: newestClip.frequency,
+        recordedTime: newestClip.formattedRecordedTime,
+        temperature: newestClip.temperature,
+        humidity: newestClip.humidity,
+        trigger: newestClip.triggerLabel,
+        isHysteresisHeld: isHysteresisHeld,
+      );
     }
 
     _recordingsCache[cleanId] = trimmed;

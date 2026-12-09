@@ -57,12 +57,13 @@ class MainActivity : FlutterActivity() {
                             ?: "CRITICAL ALERT: Queen Bee Absent!"
                         val body = call.argument<String>("body")
                             ?: "Queen absence detected in hive telemetry. Inspect brood frames immediately."
+                        val overlayPermGranted = QueenAbsentEmergencyOverlay.canDrawOverlays(applicationContext)
                         QueenAbsentEmergencyOverlay.show(
                             context = applicationContext,
                             title = title,
                             body = body
                         )
-                        result.success(true)
+                        result.success(overlayPermGranted)
                     }
                     "dismissQueenAbsentOverlay" -> {
                         QueenAbsentEmergencyOverlay.dismiss(applicationContext)
