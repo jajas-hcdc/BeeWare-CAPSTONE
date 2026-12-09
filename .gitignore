@@ -35,6 +35,8 @@ migrate_working_dir/
 android/build/
 .gradle/
 **/android/.gradle/
+android/.kotlin/
+**/android/.kotlin/
 /coverage/
 flutter/
 .packages

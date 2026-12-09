@@ -1,5 +1,5 @@
 {
-  "latestVersion": "1.18",
-  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.18/BeeWare-v1.18.apk",
-  "releaseNotes": "Fixed false Queen Absent Alerts triggered by low temperature/high humidity alerts, added 15-minute server-side alert deduplication, and persisted alert cooldowns across app restarts."
+  "latestVersion": "1.19",
+  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.19/BeeWare-v1.19.apk",
+  "releaseNotes": "In-app APK download with live progress bar and direct Android update installer (no browser or GitHub login required)."
 }

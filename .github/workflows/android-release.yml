@@ -31,10 +31,11 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Remove Windows-only Gradle Java path on Linux runner
+      - name: Remove Windows-only Gradle Java path and install NDK on Linux runner
         run: |
           sed -i '/^org\.gradle\.java\.home=/d' android/gradle.properties
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
 
       - name: Build Android Release APK
         run: flutter build apk --release

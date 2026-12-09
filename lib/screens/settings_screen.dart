@@ -401,6 +401,13 @@ class _CheckForUpdatesDialogContent extends StatefulWidget {
 class _CheckForUpdatesDialogContentState
     extends State<_CheckForUpdatesDialogContent> {
   bool _isChecking = true;
+  bool _isDownloading = false;
+  bool _downloadCancelled = false;
+  int _receivedBytes = 0;
+  int _totalBytes = 0;
+  String? _downloadedApkPath;
+  String? _downloadError;
+  String? _installStatusMessage;
   AppUpdateCheckResult? _result;
 
   @override
@@ -412,6 +419,9 @@ class _CheckForUpdatesDialogContentState
   Future<void> _runCheck() async {
     setState(() {
       _isChecking = true;
+      _isDownloading = false;
+      _downloadError = null;
+      _installStatusMessage = null;
       _result = null;
     });
     final res = await AppUpdateService.checkForUpdates();
@@ -423,9 +433,88 @@ class _CheckForUpdatesDialogContentState
     }
   }
 
+  Future<void> _startInAppDownload(String downloadUrl) async {
+    setState(() {
+      _isDownloading = true;
+      _downloadCancelled = false;
+      _receivedBytes = 0;
+      _totalBytes = 0;
+      _downloadError = null;
+      _installStatusMessage = null;
+    });
+
+    try {
+      final filePath = await AppUpdateService.downloadApkInApp(
+        downloadUrl,
+        isCancelled: () => _downloadCancelled,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _receivedBytes = received;
+            _totalBytes = total;
+          });
+        },
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _isDownloading = false;
+        _downloadedApkPath = filePath;
+      });
+      await _triggerApkInstall(filePath);
+    } on AppUpdateDownloadCancelled {
+      if (mounted) {
+        setState(() {
+          _isDownloading = false;
+          _downloadError = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isDownloading = false;
+          _downloadError = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
+  }
+
+  Future<void> _triggerApkInstall(String filePath) async {
+    try {
+      final status = await AppUpdateService.installApk(filePath);
+      if (!mounted) return;
+      if (status == 'PERMISSION_REQUIRED') {
+        setState(() {
+          _installStatusMessage =
+              'Enable "Allow from this source" for BeeWare in Android Settings, then tap Install Now below.';
+        });
+      } else {
+        setState(() {
+          _installStatusMessage =
+              'Update ready! Tap Update on the Android installer prompt.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _downloadError = 'Unable to open installer: $e';
+        });
+      }
+    }
+  }
+
+  String _formatMb(int bytes) {
+    final mb = bytes / (1024 * 1024);
+    return '${mb.toStringAsFixed(1)} MB';
+  }
+
   @override
   Widget build(BuildContext context) {
     final res = _result;
+    final double? progress = (_isDownloading && _totalBytes > 0)
+        ? (_receivedBytes / _totalBytes).clamp(0.0, 1.0)
+        : null;
+    final String pctText = progress != null ? '${(progress * 100).round()}%' : '';
 
     return Dialog(
       backgroundColor: Colors.white,
@@ -445,9 +534,9 @@ class _CheckForUpdatesDialogContentState
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: _isChecking
+                    color: (_isChecking || _isDownloading)
                         ? const Color(0xFFFFF9C4)
-                        : (res?.isError == true
+                        : ((res?.isError == true || _downloadError != null)
                             ? const Color(0xFFFFEBEE)
                             : (res?.hasUpdate == true
                                 ? const Color(0xFFFFF3E0)
@@ -456,16 +545,18 @@ class _CheckForUpdatesDialogContentState
                     border: Border.all(color: Colors.black, width: 1.1),
                   ),
                   child: Icon(
-                    _isChecking
-                        ? Icons.sync_rounded
-                        : (res?.isError == true
-                            ? Icons.wifi_off_rounded
-                            : (res?.hasUpdate == true
-                                ? Icons.system_update_rounded
-                                : Icons.check_circle_outline_rounded)),
-                    color: _isChecking
+                    _isDownloading
+                        ? Icons.downloading_rounded
+                        : (_isChecking
+                            ? Icons.sync_rounded
+                            : ((res?.isError == true || _downloadError != null)
+                                ? Icons.error_outline_rounded
+                                : (res?.hasUpdate == true
+                                    ? Icons.system_update_rounded
+                                    : Icons.check_circle_outline_rounded))),
+                    color: _isDownloading || _isChecking
                         ? Colors.black
-                        : (res?.isError == true
+                        : ((res?.isError == true || _downloadError != null)
                             ? const Color(0xFFD32F2F)
                             : (res?.hasUpdate == true
                                 ? const Color(0xFFE65100)
@@ -479,13 +570,17 @@ class _CheckForUpdatesDialogContentState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _isChecking
-                            ? 'Checking for Updates'
-                            : (res?.isError == true
-                                ? 'Update Check Failed'
-                                : (res?.hasUpdate == true
-                                    ? 'Update Available!'
-                                    : "You're Up to Date")),
+                        _isDownloading
+                            ? 'Downloading Update...'
+                            : (_downloadedApkPath != null
+                                ? 'Update Downloaded'
+                                : (_isChecking
+                                    ? 'Checking for Updates'
+                                    : (res?.isError == true
+                                        ? 'Update Check Failed'
+                                        : (res?.hasUpdate == true
+                                            ? 'Update Available!'
+                                            : "You're Up to Date")))),
                         style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w900,
@@ -524,6 +619,123 @@ class _CheckForUpdatesDialogContentState
                     ),
                   ],
                 ),
+              ),
+            ] else if (_isDownloading) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFDE7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFFFD54F), width: 1.2),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Downloading v${res?.latestVersion ?? ''}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.black,
+                          ),
+                        ),
+                        if (pctText.isNotEmpty)
+                          Text(
+                            pctText,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w900,
+                              color: Colors.black,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 8,
+                        backgroundColor: Colors.black12,
+                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.black),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _totalBytes > 0
+                          ? '${_formatMb(_receivedBytes)} / ${_formatMb(_totalBytes)}'
+                          : '${_formatMb(_receivedBytes)} downloaded...',
+                      style: const TextStyle(fontSize: 11.5, color: Colors.black54),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.black,
+                  side: const BorderSide(color: Colors.black, width: 1.2),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                onPressed: () {
+                  _downloadCancelled = true;
+                },
+                child: const Text('Cancel Download', style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ] else if (_downloadedApkPath != null && _downloadError == null) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F8E9),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFA5D6A7), width: 1.1),
+                ),
+                child: Text(
+                  _installStatusMessage ??
+                      'BeeWare v${res?.latestVersion ?? ''} downloaded inside the app and ready to install.',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF1B5E20),
+                    height: 1.35,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.black,
+                        side: const BorderSide(color: Colors.black, width: 1.2),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: widget.onClose,
+                      child: const Text('Close', style: TextStyle(fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryYellow,
+                        foregroundColor: Colors.black,
+                        elevation: 0,
+                        side: const BorderSide(color: Colors.black, width: 1.2),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: () => _triggerApkInstall(_downloadedApkPath!),
+                      child: const Text('Install Now', style: TextStyle(fontWeight: FontWeight.w900)),
+                    ),
+                  ),
+                ],
               ),
             ] else if (res != null && res.isError) ...[
               Text(
@@ -595,6 +807,17 @@ class _CheckForUpdatesDialogContentState
                   ],
                 ),
               ),
+              if (_downloadError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _downloadError!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFD32F2F),
+                  ),
+                ),
+              ],
               const SizedBox(height: 18),
               Row(
                 children: [
@@ -621,13 +844,13 @@ class _CheckForUpdatesDialogContentState
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
-                      onPressed: () async {
-                        final url = res.downloadUrl ??
-                            'https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases';
-                        widget.onClose();
-                        await AppUpdateService.openDownloadUrl(url);
-                      },
-                      child: const Text('Download', style: TextStyle(fontWeight: FontWeight.w900)),
+                      onPressed: res.downloadUrl == null
+                          ? null
+                          : () => _startInAppDownload(res.downloadUrl!),
+                      child: Text(
+                        _downloadError != null ? 'Retry Download' : 'Download & Install',
+                        style: const TextStyle(fontWeight: FontWeight.w900),
+                      ),
                     ),
                   ),
                 ],
