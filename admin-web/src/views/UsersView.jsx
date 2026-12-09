@@ -119,6 +119,14 @@ export default function UsersView() {
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
+    if (!isOwner) {
+      setFeedback({
+        type: 'error',
+        text: 'Permission Denied: Only an account with the Owner role can add new users.',
+      });
+      setTimeout(() => setFeedback(null), 3500);
+      return;
+    }
     if (!newEmail || !newPassword) return;
     setModalLoading(true);
     try {
@@ -226,25 +234,31 @@ export default function UsersView() {
           <p className="text-xs text-slate-500">Manage apiary permissions, 3-tier access classifications, and staff roster</p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={() => setIsModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs transition shadow-2xs cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>New User</span>
-          </button>
+        {isOwner ? (
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-medium rounded-lg text-xs transition shadow-2xs cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>New User</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleOpenDeleteModal}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white font-medium rounded-lg text-xs transition shadow-2xs cursor-pointer"
-          >
-            <UserMinus className="w-3.5 h-3.5" />
-            <span>Delete User</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={handleOpenDeleteModal}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white font-medium rounded-lg text-xs transition shadow-2xs cursor-pointer"
+            >
+              <UserMinus className="w-3.5 h-3.5" />
+              <span>Delete User</span>
+            </button>
+          </div>
+        ) : (
+          <span className="px-2.5 py-1 text-[11px] font-mono text-slate-500 bg-slate-100 border border-slate-200 rounded-md self-start sm:self-auto">
+            Owner-Only: Add / Delete Users
+          </span>
+        )}
       </div>
 
       {feedback && (
@@ -266,7 +280,7 @@ export default function UsersView() {
             <span>Owner Role (Super Admin)</span>
           </div>
           <p className="text-[11px] text-amber-800 leading-relaxed">
-            Full unrestricted control. <strong>Only Owners</strong> have permission to promote, demote, or assign roles to other team members.
+            Full unrestricted control. <strong>Only Owners</strong> have permission to add users, delete users, promote, demote, or assign roles to team members.
           </p>
         </div>
 
@@ -276,7 +290,7 @@ export default function UsersView() {
             <span>Admin Role (Apiary Manager)</span>
           </div>
           <p className="text-[11px] text-indigo-800 leading-relaxed">
-            Full operations: add/delete hives, manage alerts, review audio, and export telemetry. <strong>Cannot</strong> promote or modify user roles.
+            Full operations: add/delete hives, manage alerts, review audio, and export telemetry. <strong>Cannot</strong> add, delete, promote, or modify user roles.
           </p>
         </div>
 
