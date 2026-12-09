@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:beeware_app/models/hive_data.dart';
 import 'package:beeware_app/services/alert_service.dart';
 import 'package:beeware_app/services/audio_processor.dart';
+import 'package:beeware_app/services/backend_service.dart';
 import 'package:beeware_app/services/hive_service.dart';
 import 'package:beeware_app/services/notification_service.dart';
 import 'package:beeware_app/widgets/sensor_visualizers.dart';
@@ -937,6 +938,56 @@ void main() {
       expect(alertService.alerts.any((a) => a.id == 'sensor_temp_high_hive_high_temp_test'), isFalse);
 
       await sub.cancel();
+    });
+
+    test('Low temp, high humidity, and sensor alerts never coerce queenStatus into Queen Absent', () {
+      expect(
+        BackendService.normalizeQueenStatusForAlert(
+          queenStatus: 'No Buzz Detected',
+          title: '❄️ Low Temperature Alert (24.6°C)',
+          message: 'Hive temperature dropped to 24.6°C',
+        ),
+        'No Buzz Detected',
+      );
+      expect(
+        BackendService.normalizeQueenStatusForAlert(
+          queenStatus: 'Sensor Not Detected',
+          title: '⚠️ High Humidity Alert (91%)',
+          message: 'Excessive moisture (91%) detected',
+        ),
+        'No Buzz Detected',
+      );
+      expect(
+        BackendService.normalizeQueenStatusForAlert(
+          queenStatus: 'Critical',
+          title: '⚠️ Temperature Sensor Not Detected',
+          message: 'Temperature sensor is returning 0.0 °C.',
+        ),
+        'Queen Present',
+      );
+      expect(
+        BackendService.normalizeQueenStatusForAlert(
+          queenStatus: 'Queen Absent',
+          title: '🚨 CRITICAL ALERT: BW-013230 Queen Absent!',
+          message: 'Elevated frequency (364 Hz) detected!',
+        ),
+        'Queen Absent',
+      );
+
+      expect(
+        NotificationService.classifyAnomalyCategory(
+          '❄️ Low Temperature Alert (24.6°C)',
+          'Hive temperature dropped to 24.6°C. Queen status: Queen Absent',
+        ),
+        'low_temperature',
+      );
+      expect(
+        NotificationService.classifyAnomalyCategory(
+          '⚠️ High Humidity Alert (91%)',
+          'Excessive moisture (91% >= 85% threshold) detected inside Hive (BW-013230)!',
+        ),
+        'high_humidity',
+      );
     });
   });
 }

@@ -1,5 +1,5 @@
 {
-  "latestVersion": "1.17",
-  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.17/BeeWare-v1.17.apk",
-  "releaseNotes": "Improved Android Queen Absent Alert screen pop-up compatibility, background pop-up permission shortcut, and Check for Updates."
+  "latestVersion": "1.18",
+  "downloadUrl": "https://github.com/jajas-hcdc/BeeWare-CAPSTONE/releases/download/app-v1.18/BeeWare-v1.18.apk",
+  "releaseNotes": "Fixed false Queen Absent Alerts triggered by low temperature/high humidity alerts, added 15-minute server-side alert deduplication, and persisted alert cooldowns across app restarts."
 }

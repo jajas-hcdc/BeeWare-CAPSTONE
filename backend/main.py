@@ -845,6 +845,32 @@ async def get_audio_recording(filename: str):
     return FileResponse(path=str(filepath), media_type="audio/wav", filename=filename)
 
 
+_last_alert_endpoint_pushed: Dict[str, float] = {}
+
+
+def _classify_alert_endpoint_category(title: str, message_body: str) -> str:
+    text = f"{title} {message_body}".lower()
+    if "test_alert" in text or "system verified" in text:
+        return "test_alert"
+    if "low temp" in text or "chilled brood" in text:
+        return "low_temp"
+    if "high temp" in text or "overheating" in text:
+        return "high_temp"
+    if "high hum" in text or "excessive moisture" in text:
+        return "high_hum"
+    if "low hum" in text:
+        return "low_hum"
+    if "battery" in text:
+        return "low_battery"
+    if "0 hz" in text or "not detected" in text or "sensor alert" in text or "no buzz" in text:
+        return "sensor_not_detected"
+    if "absent" in text or "queenless" in text:
+        return "queen_absent"
+    if "rejected" in text or "rejecting" in text:
+        return "queen_rejected"
+    return title.strip().lower()[:64] or "general"
+
+
 @app.post("/alerts")
 async def send_alert_notification(
     request: AlertNotificationRequest,
@@ -855,13 +881,59 @@ async def send_alert_notification(
     title = request.title or f"Hive {request.hive_id} - {request.queen_status}"
     message_body = request.message or f"AI detected: {request.queen_status}."
 
+    title_and_msg = f"{title} {message_body}".lower()
+    alert_category = _classify_alert_endpoint_category(title, message_body)
+    is_non_queen_env_or_sensor = alert_category not in ("queen_absent", "queen_rejected") and any(
+        kw in title_and_msg
+        for kw in (
+            "low temp",
+            "high temp",
+            "temperature",
+            "high hum",
+            "low hum",
+            "humidity",
+            "battery",
+            "0 hz",
+            "not detected",
+            "no buzz",
+            "sensor alert",
+            "system verified",
+        )
+    )
+    # Only classify as Queen Absent if the alert itself is actually about queen absence
+    # (never let an environmental/sensor alert carrying stale queen_status trigger the emergency pop-up).
+    is_queen_absent_alert = (
+        alert_category == "queen_absent" and not is_non_queen_env_or_sensor
+    )
+
+    device_key = str(
+        (request.additional_data or {}).get("deviceId")
+        or (request.additional_data or {}).get("device_id")
+        or request.hive_id
+    ).strip().upper()
+    dedup_key = f"{device_key}:{alert_category}"
+    now_ts = datetime.datetime.now().timestamp()
+    if alert_category != "test_alert":
+        last_sent = _last_alert_endpoint_pushed.get(dedup_key, 0.0)
+        if (now_ts - last_sent) < 900:
+            print(f"🔕 [FCM ALERT DEDUP] Suppressed repeat {alert_category} alert for {device_key} (within 15 min cooldown).")
+            return {
+                "success": True,
+                "deduplicated": True,
+                "hiveId": request.hive_id,
+                "queenStatus": request.queen_status,
+                "severity": severity,
+                "title": title,
+                "message": message_body,
+                "fcmMessageId": None,
+            }
+        _last_alert_endpoint_pushed[dedup_key] = now_ts
+
     fcm_id = None
     if FIREBASE_AVAILABLE:
         try:
             initialize_firebase()
             if firebase_admin._apps:
-                combined_alert_text = f"{request.queen_status} {title} {message_body}".lower()
-                is_queen_absent_alert = "absent" in combined_alert_text or "queenless" in combined_alert_text
                 if is_queen_absent_alert:
                     msg = messaging.Message(
                         data={

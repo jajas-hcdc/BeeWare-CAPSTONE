@@ -25,7 +25,7 @@ class AppUpdateCheckResult {
 }
 
 class AppUpdateService {
-  static const String currentVersion = '1.17';
+  static const String currentVersion = '1.18';
 
   static const String _githubReleasesUrl =
       'https://api.github.com/repos/jajas-hcdc/BeeWare-CAPSTONE/releases';

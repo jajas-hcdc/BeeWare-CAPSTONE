@@ -273,6 +273,13 @@ class NotificationService {
     return title.trim().toLowerCase();
   }
 
+  /// Restores persisted deduplication state after app restart so ongoing
+  /// anomalies do not re-trigger duplicate notifications on cold start.
+  void restoreDispatchedState(String deviceOrHiveId, String category) {
+    final key = extractDeviceKey(payload: deviceOrHiveId, title: '', body: '');
+    _lastNotifiedByDevice[key] ??= (category: category, timestamp: DateTime.now());
+  }
+
   /// Clears the deduplication state for a device once its anomaly is resolved,
   /// allowing future anomalies to notify immediately.
   void clearDeviceNotificationState(String deviceOrHiveId) {

@@ -29,12 +29,30 @@ class BeeWareMessagingService : FlutterFirebaseMessagingService() {
             ?: data["body"]
             ?: ""
         val category = (data["category"] ?: "").lowercase()
-        val queenStatus = (data["queenStatus"] ?: "").lowercase()
-        val combined = "$category $queenStatus $title $body".lowercase()
+        val titleAndBody = "$title $body".lowercase()
 
-        val isQueenAbsent = category == "queen_absent" ||
-            combined.contains("absent") ||
-            combined.contains("queenless")
+        // Never treat temperature, humidity, battery, or missing-sensor alerts as Queen Absent
+        // even if a legacy payload includes queenStatus="Queen Absent" or similar.
+        val isNonQueenAlert = listOf(
+            "low temp",
+            "high temp",
+            "temperature",
+            "high hum",
+            "low hum",
+            "humidity",
+            "battery",
+            "0 hz",
+            "not detected",
+            "no buzz",
+            "sensor alert",
+            "system verified"
+        ).any { titleAndBody.contains(it) }
+
+        val isQueenAbsent = !isNonQueenAlert && (
+            category == "queen_absent" ||
+                titleAndBody.contains("absent") ||
+                titleAndBody.contains("queenless")
+            )
 
         if (isQueenAbsent) {
             // Respect user's Push Notification preference from FlutterSharedPreferences

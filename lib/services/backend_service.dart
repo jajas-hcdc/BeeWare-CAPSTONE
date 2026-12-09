@@ -250,6 +250,31 @@ class BackendService {
     debugPrint('🛑 Stopped HTTP Telemetry Polling');
   }
 
+  /// Normalizes [queenStatus] safely without coercing non-queen alerts
+  /// (e.g. Low Temperature, High Humidity, Sensor Not Detected) into 'Queen Absent'.
+  static String normalizeQueenStatusForAlert({
+    required String queenStatus,
+    String title = '',
+    String message = '',
+  }) {
+    final lower = queenStatus.toLowerCase().trim();
+    if ((lower.contains('absent') || lower.contains('queenless')) &&
+        !lower.contains('no buzz') &&
+        !lower.contains('not detected')) {
+      return 'Queen Absent';
+    }
+    if (lower.contains('reject')) {
+      return 'Queen Rejected';
+    }
+    if (lower.contains('accept')) {
+      return 'Queen Accepted';
+    }
+    if (lower.contains('no buzz') || lower.contains('not detected')) {
+      return 'No Buzz Detected';
+    }
+    return 'Queen Present';
+  }
+
   /// Sends alert notification payload to backend
   Future<bool> sendAlert({
     required String hiveId,
@@ -265,24 +290,11 @@ class BackendService {
     }
     final userId = AuthService().currentUser?.uid;
 
-    // Normalize queenStatus so it conforms to Render's validator
-    String safeQueenStatus = 'Queen Present';
-    final lower = queenStatus.toLowerCase();
-    if (lower.contains('absent') ||
-        lower.contains('not detected') ||
-        lower.contains('buzz') ||
-        lower.contains('sensor') ||
-        lower.contains('critical')) {
-      safeQueenStatus = 'Queen Absent';
-    } else if (lower.contains('reject')) {
-      safeQueenStatus = 'Queen Rejected';
-    } else if (lower.contains('accept')) {
-      safeQueenStatus = 'Queen Accepted';
-    } else if (lower.contains('present')) {
-      safeQueenStatus = 'Queen Present';
-    } else if (severity?.toLowerCase() == 'critical' || severity?.toLowerCase() == 'warning') {
-      safeQueenStatus = 'Queen Absent';
-    }
+    final safeQueenStatus = normalizeQueenStatusForAlert(
+      queenStatus: queenStatus,
+      title: title,
+      message: message,
+    );
 
     final body = jsonEncode({
       'hive_id': hiveId,

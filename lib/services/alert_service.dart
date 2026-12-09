@@ -249,6 +249,10 @@ class AlertService extends ChangeNotifier {
       final encoded = jsonEncode(jsonList);
       await prefs.setString('beeware_cached_alerts', encoded);
       await prefs.setStringList('beeware_dismissed_alerts', _dismissedAlertIds.toList());
+      await prefs.setStringList(
+        'beeware_dispatched_alert_keys',
+        _dispatchedNotificationIds.toList(),
+      );
     } catch (e) {
       debugPrint('Error saving alerts cache: $e');
     }
@@ -262,6 +266,20 @@ class AlertService extends ChangeNotifier {
       final dismissed = prefs.getStringList('beeware_dismissed_alerts');
       if (dismissed != null) {
         _dismissedAlertIds.addAll(dismissed);
+      }
+      final dispatchedKeys = prefs.getStringList('beeware_dispatched_alert_keys');
+      if (dispatchedKeys != null) {
+        _dispatchedNotificationIds.addAll(dispatchedKeys);
+        // Seed NotificationService dedup state for keys already dispatched so incoming
+        // Render FCM echoes or secondary checks after restart don't re-alert immediately.
+        for (final key in dispatchedKeys) {
+          final sepIdx = key.indexOf('_');
+          if (sepIdx > 0 && sepIdx < key.length - 1) {
+            final dev = key.substring(0, sepIdx);
+            final cat = key.substring(sepIdx + 1);
+            NotificationService().restoreDispatchedState(dev, cat);
+          }
+        }
       }
       final raw = prefs.getString('beeware_cached_alerts');
       if (raw != null && raw.isNotEmpty) {
