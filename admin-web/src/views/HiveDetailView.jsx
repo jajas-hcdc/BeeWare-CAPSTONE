@@ -3,6 +3,7 @@ import { ref, onValue, query, limitToLast } from 'firebase/database';
 import { rtdb } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { getNodeWatchdogStatus } from '../utils/heartbeat';
+import { getConditionInfo } from '../utils/condition';
 import {
   ArrowLeft,
   QrCode,
@@ -340,7 +341,9 @@ export default function HiveDetailView({ hive, onBack, onShowQr }) {
   const isLowTempAlert = !isTempNotDetected && currentTemp > 0 && currentTemp <= 25.0;
   const isHighTempAlert = !isTempNotDetected && currentTemp >= 85.0;
 
-  const conditionLabel = isAnyNoBuzz ? 'No Buzz Detected' : rawCondition;
+  const conditionLabel = isAnyNoBuzz
+    ? 'No Buzz Detected'
+    : getConditionInfo(rawCondition, pitchHz).label;
   const healthScore = isAcousticNotDetected ? 0 : rawHealth;
 
   // Overview contextual descriptions matching Flutter app
@@ -1300,7 +1303,8 @@ export default function HiveDetailView({ hive, onBack, onShowQr }) {
                 {audioClips.slice(0, 5).map((clip) => {
                   const isThisPlaying = isPlaying && activePlayingId === clip.id;
                   const hz = clip.frequency || 0;
-                  const colors = getConditionColor(clip.condition || 'Queen Present');
+                  const clipInfo = getConditionInfo(clip.condition || 'Queen Present', hz);
+                  const colors = getConditionColor(clipInfo.label);
 
                   return (
                     <div 
@@ -1351,7 +1355,7 @@ export default function HiveDetailView({ hive, onBack, onShowQr }) {
                           {hz} Hz
                         </span>
                         <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${colors.badge}`}>
-                          {clip.condition || 'Queen Present'}
+                          {clipInfo.label}
                         </span>
                       </div>
                     </div>

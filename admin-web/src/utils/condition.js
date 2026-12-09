@@ -41,12 +41,13 @@ export function getConditionInfo(condition, freq) {
     };
   }
 
-  // 2. Queen Absent (RED) — only valid when frequency is in the 300-499 Hz queenless roar band (or unknown)
+  // 2. Queen Absent (RED) — 300-499 Hz queenless roar band (or explicit absent outside calm 80-260 Hz / >= 500 Hz noise band)
   // If dominant pitch is in the calm 80-260 Hz worker hum band (or >= 500 Hz external spike), reconcile to Queen Present
   const isCalmWorkerBand = fNum !== null && ((fNum >= 80 && fNum <= 260) || fNum >= 500);
-  if (c.includes('absent') && !isCalmWorkerBand) {
+  const isQueenAbsentBand = fNum !== null && fNum >= 300 && fNum < 500;
+  if ((isQueenAbsentBand && !c.includes('rejected')) || (c.includes('absent') && !isCalmWorkerBand)) {
     return {
-      label: raw || 'Queen Absent',
+      label: isQueenAbsentBand ? 'Queen Absent' : (raw || 'Queen Absent'),
       badgeClass: 'text-red-700 bg-red-50 border border-red-200',
       dotClass: 'bg-red-500',
       stroke: '#ef4444',
@@ -81,7 +82,7 @@ export function getConditionInfo(condition, freq) {
 
   // 5. Queen Present (GREEN)
   return {
-    label: raw || 'Queen Present',
+    label: c.includes('absent') ? 'Queen Present' : (raw || 'Queen Present'),
     badgeClass: 'text-emerald-800 bg-emerald-50 border border-emerald-200',
     dotClass: 'bg-emerald-500',
     stroke: '#10b981',

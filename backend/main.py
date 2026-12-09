@@ -409,7 +409,7 @@ def process_telemetry_background(
     print(f"Sample Rate:   {sample_rate} Hz")
     is_acoustic_not_detected = frequency == 0 or frequency < 90
     is_queen_present_by_freq = (frequency >= 90 and frequency <= 260) or (frequency >= 500)
-    is_queen_absent_by_freq = frequency > 320 and frequency < 500
+    is_queen_absent_by_freq = frequency >= 300 and frequency < 500
 
     cond_label = "No Buzz Detected" if is_acoustic_not_detected else (
         "Queen Present" if is_queen_present_by_freq else (
@@ -499,9 +499,9 @@ def send_fcm_telemetry_notification(
         if frequency == 0:
             missing_sensors.append("Acoustics (0 Hz)")
 
-        # Acoustic rule: 90 to 260 Hz = Queen Present; 321 to 499 Hz = Queen Absent; >= 500 Hz = External crickets/rain
+        # Acoustic rule: 90 to 260 Hz = Queen Present; 300 to 499 Hz = Queen Absent; >= 500 Hz = External crickets/rain
         is_queen_present_freq = (frequency >= 90 and frequency <= 260) or (frequency >= 500)
-        is_queen_absent_freq = (frequency > 320) and (frequency < 500)
+        is_queen_absent_freq = (frequency >= 300) and (frequency < 500)
         cond_lower = (queen_status or "").lower()
         is_queen_absent = (is_queen_absent_freq or ("absent" in cond_lower and frequency < 500)) and not is_queen_present_freq
         is_queen_rejected = ("rejected" in cond_lower and frequency < 500) and not is_queen_present_freq
