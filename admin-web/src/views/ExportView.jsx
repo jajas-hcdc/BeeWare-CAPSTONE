@@ -105,6 +105,174 @@ function escapeCsvCell(val) {
   return `"${String(val).replace(/"/g, '""')}"`;
 }
 
+function parseTelemetryHistoryEntries(data, hive) {
+  if (!data || typeof data !== 'object') return [];
+  const devId = hive.deviceId;
+  return Object.entries(data)
+    .filter(([, item]) => item && typeof item === 'object')
+    .map(([k, item]) => {
+      const epochMs = normalizeEpochMs(item.epoch ?? item.created_at ?? item.createdAt);
+      const freqNum = parseNumeric(item.frequency ?? item.frequency_hz);
+      const tempNum = parseNumeric(item.temperature);
+      const humNum = parseNumeric(item.humidity);
+      const recordedDate = (item.recorded_date && String(item.recorded_date).trim())
+        ? String(item.recorded_date).trim()
+        : (epochMs ? formatManilaDate(epochMs) : '');
+      const timestamp = (item.timestamp && String(item.timestamp).trim())
+        ? String(item.timestamp).trim()
+        : ((item.recorded_time && String(item.recorded_time).trim())
+            ? String(item.recorded_time).trim()
+            : (epochMs ? formatManilaTime(epochMs) : k));
+      const cond = classifyTelemetryCondition(item, freqNum);
+      const eventMeta = buildTelemetryEventSummary({
+        hiveName: hive.name,
+        deviceId: (item.deviceId || item.device_id || devId).toString(),
+        recordedDate,
+        timestamp,
+        temp: tempNum,
+        hum: humNum,
+        freq: freqNum,
+        condition: cond,
+      });
+      const monthKey = getManilaMonthKey(epochMs, recordedDate);
+      return {
+        key: `${devId}_${k}`,
+        hiveName: hive.name,
+        deviceId: devId,
+        epochMs,
+        monthKey,
+        recordedDate,
+        timestamp,
+        temp: tempNum,
+        hum: humNum,
+        freq: freqNum,
+        condition: eventMeta.label,
+        badgeClass: eventMeta.condInfo.badgeClass,
+        isNotableIncident: eventMeta.isNotableIncident,
+        summary: eventMeta.summary,
+      };
+    })
+    .filter(r => !r.monthKey || r.monthKey >= REPORT_START_MONTH);
+}
+
+function buildMonthOptions(records) {
+  const nowMonth = getManilaMonthKey(Date.now()) || '2026-12';
+  let maxMonth = nowMonth >= REPORT_START_MONTH ? nowMonth : REPORT_START_MONTH;
+  for (const r of records) {
+    if (r.monthKey && r.monthKey > maxMonth) maxMonth = r.monthKey;
+  }
+
+  const opts = [];
+  let [y, m] = REPORT_START_MONTH.split('-').map(Number);
+  const [endY, endM] = maxMonth.split('-').map(Number);
+  while (y < endY || (y === endY && m <= endM)) {
+    const key = `${y}-${String(m).padStart(2, '0')}`;
+    const count = records.filter(r => r.monthKey === key).length;
+    opts.push({ key, label: formatMonthLabel(key), count });
+    m++;
+    if (m > 12) {
+      m = 1;
+      y++;
+    }
+  }
+  return opts;
+}
+
+function formatMonthSelectionLabel(selectedMonth, monthOptions) {
+  if (selectedMonth === 'ALL') {
+    const endLabel = monthOptions.length > 0
+      ? monthOptions[monthOptions.length - 1].label
+      : 'December 2026';
+    return `All Months (Aug 2026 – ${endLabel})`;
+  }
+  return formatMonthLabel(selectedMonth);
+}
+
+function computeLiveAuditMetrics(liveTelemetry, hiveHistoryRecords, hive) {
+  const validFreqs = hiveHistoryRecords
+    .map(r => r.freq)
+    .filter(f => f !== null && f > 0);
+  const minFreq = validFreqs.length > 0 ? Math.min(...validFreqs) : null;
+  const maxFreq = validFreqs.length > 0 ? Math.max(...validFreqs) : null;
+
+  const liveTemp = parseNumeric(liveTelemetry?.temperature);
+  const liveHum = parseNumeric(liveTelemetry?.humidity);
+  const liveFreq = parseNumeric(liveTelemetry?.frequency ?? liveTelemetry?.frequency_hz);
+  const liveEpoch = normalizeEpochMs(liveTelemetry?.epoch ?? liveTelemetry?.created_at);
+  const liveDateStr = liveTelemetry?.recorded_date || (liveEpoch ? formatManilaDate(liveEpoch) : 'N/A');
+  const liveTimeStr = liveTelemetry?.timestamp || (liveEpoch ? formatManilaTime(liveEpoch) : 'N/A');
+  const liveConditionInfo = getHysteresisConditionInfo(
+    liveTelemetry?.conditionLabel || liveTelemetry?.condition,
+    liveFreq,
+    hiveHistoryRecords,
+    3,
+    liveEpoch
+  );
+  const liveConfidence = parseNumeric(liveTelemetry?.confidence);
+  const liveHealthScore = parseNumeric(liveTelemetry?.healthScore);
+  const liveFirmware = liveTelemetry?.firmware_version || '2.0.11';
+  const liveRssi = parseNumeric(liveTelemetry?.wifi_rssi);
+  const livePower = liveTelemetry?.power_source || liveTelemetry?.battery_status || 'N/A';
+
+  const tempAssessment = (() => {
+    if (liveTemp === null || liveTemp <= 0) return { label: 'Sensor Not Detected', cls: 'text-red-700' };
+    if (liveTemp <= 25.0) return { label: 'Brood Chilling Alert', cls: 'text-red-700' };
+    if (liveTemp >= 38.0) return { label: 'Overheating Alert', cls: 'text-red-700' };
+    if (liveTemp >= 32.0 && liveTemp <= 36.0) return { label: 'Optimal Brood Range', cls: 'text-emerald-800' };
+    return { label: 'Acceptable (Ambient Influenced)', cls: 'text-amber-700' };
+  })();
+
+  const humAssessment = (() => {
+    if (liveHum === null || liveHum <= 0) return { label: 'Sensor Not Detected', cls: 'text-red-700' };
+    if (liveHum >= 85.0) return { label: 'High Humidity Alert', cls: 'text-red-700' };
+    if (liveHum >= 50.0 && liveHum <= 75.0) return { label: 'Optimal Nest Moisture', cls: 'text-emerald-800' };
+    if (liveHum > 75.0) return { label: 'Elevated Tropical Moisture', cls: 'text-amber-700' };
+    return { label: 'Low Nest Moisture', cls: 'text-amber-700' };
+  })();
+
+  const freqAssessment = (() => {
+    if (liveFreq === null || liveFreq < 80) return { label: 'No Buzz Detected (< 80 Hz)', cls: 'text-red-700' };
+    if (liveFreq >= 300 && liveFreq < 500) return { label: 'Queenless Agitation Band', cls: 'text-red-700' };
+    if (liveFreq >= 500) return { label: 'External High-Hz Spike Guarded', cls: 'text-amber-700' };
+    return { label: 'Queenright Worker Hum', cls: 'text-emerald-800' };
+  })();
+
+  const diagnosticSummary = (() => {
+    if (!liveTelemetry) {
+      return `No live telemetry record is currently available in Firebase RTDB for ${hive.name} (${hive.deviceId}). Verify node power and Wi-Fi connectivity before printing an official audit.`;
+    }
+    if (liveConditionInfo.label === 'No Buzz Detected') {
+      return `Latest reading (${liveDateStr} ${liveTimeStr}) recorded ${liveFreq ?? 0} Hz, below the 80 Hz bee acoustic threshold. Inspect the INMP441 microphone wiring and verify active colony movement inside the brood box.`;
+    }
+    if (liveConditionInfo.label === 'Queen Absent') {
+      return `Latest reading (${liveDateStr} ${liveTimeStr}) recorded elevated fanning frequency (${liveFreq} Hz) in the 300–499 Hz queenless agitation band. Inspect brood frames promptly for queen presence or emergency queen cells.`;
+    }
+    return `Latest live reading (${liveDateStr} ${liveTimeStr}) recorded ${liveFreq} Hz dominant buzz frequency, ${liveTemp !== null ? `${liveTemp.toFixed(1)}°C` : 'N/A'} internal temperature, and ${liveHum !== null ? `${liveHum.toFixed(1)}%` : 'N/A'} relative humidity. Colony acoustics indicate ${liveConditionInfo.label}${liveHealthScore !== null ? ` (Health Score: ${liveHealthScore}%)` : ''}. Continue routine non-invasive monitoring.`;
+  })();
+
+  return {
+    liveTelemetry,
+    liveTemp,
+    liveHum,
+    liveFreq,
+    liveEpoch,
+    liveDateStr,
+    liveTimeStr,
+    liveConditionInfo,
+    liveConfidence,
+    liveHealthScore,
+    liveFirmware,
+    liveRssi,
+    livePower,
+    minFreq,
+    maxFreq,
+    tempAssessment,
+    humAssessment,
+    freqAssessment,
+    diagnosticSummary,
+  };
+}
+
 export default function ExportView() {
   const { currentUser, userRole, isAdmin } = useAuth();
   const [downloading, setDownloading] = useState(false);
@@ -112,17 +280,19 @@ export default function ExportView() {
   const [hives, setHives] = useState([]);
   // 'ALL' or a specific beehive's deviceId (for Telemetry CSV export)
   const [selectedCsvHive, setSelectedCsvHive] = useState('BW-013230');
-  // Specific beehive's deviceId (for Printable Audit Document)
+  // 'ALL' or a specific beehive's deviceId (for Printable Audit Document)
   const [selectedAuditHive, setSelectedAuditHive] = useState('BW-013230');
+  const [selectedAuditMonth, setSelectedAuditMonth] = useState('ALL');
+  const [auditFilterMode, setAuditFilterMode] = useState('all'); // 'all' | 'incidents'
+  const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
   // 'ALL' or a specific beehive's deviceId (for Tabular Activity & Incident Report card)
   const [selectedReportHive, setSelectedReportHive] = useState('BW-013230');
   const [selectedReportMonth, setSelectedReportMonth] = useState('ALL');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [printMode, setPrintMode] = useState('audit'); // 'audit' | 'tabular'
   const [reportHistoryRecords, setReportHistoryRecords] = useState([]);
-  const [liveTelemetry, setLiveTelemetry] = useState(null);
+  const [auditLiveTelemetryMap, setAuditLiveTelemetryMap] = useState({});
   const [historyCountMap, setHistoryCountMap] = useState({});
-  const [auditHistoryStats, setAuditHistoryStats] = useState({ count: 0, minFreq: null, maxFreq: null });
   const [auditHistoryRecords, setAuditHistoryRecords] = useState([]);
   const [reportFilterMode, setReportFilterMode] = useState('all'); // 'all' | 'incidents'
 
@@ -170,7 +340,7 @@ export default function ExportView() {
     if (selectedCsvHive !== 'ALL' && !validIds.includes(selectedCsvHive)) {
       setSelectedCsvHive(defaultId);
     }
-    if (!validIds.includes(selectedAuditHive)) {
+    if (selectedAuditHive !== 'ALL' && !validIds.includes(selectedAuditHive)) {
       setSelectedAuditHive(defaultId);
     }
     if (selectedReportHive !== 'ALL' && !validIds.includes(selectedReportHive)) {
@@ -191,81 +361,42 @@ export default function ExportView() {
     return () => unsubs.forEach(u => u());
   }, [isAdmin, beehiveOptions]);
 
-  // Subscribe to live telemetry & history summary for the Printable Audit Document beehive
+  // Subscribe to live telemetry & history for Printable Audit Document (single hive or ALL)
   useEffect(() => {
-    if (!isAdmin || !selectedAuditHive) return;
-    const telRef = ref(rtdb, `telemetry/${selectedAuditHive}`);
-    const unsubTel = onValue(telRef, (snap) => {
-      setLiveTelemetry(snap.exists() ? snap.val() : null);
-    });
+    if (!isAdmin || !selectedAuditHive || beehiveOptions.length === 0) return;
 
-    const histRef = ref(rtdb, `telemetry_history/${selectedAuditHive}`);
-    const unsubHist = onValue(histRef, (snap) => {
-      if (!snap.exists()) {
-        setAuditHistoryStats({ count: 0, minFreq: null, maxFreq: null });
-        setAuditHistoryRecords([]);
-        return;
-      }
-      const data = snap.val() || {};
-      const entries = Object.entries(data);
-      const validFreqs = entries
-        .map(([, item]) => parseNumeric(item?.frequency ?? item?.frequency_hz))
-        .filter(f => f !== null && f > 0);
-      setAuditHistoryStats({
-        count: entries.length,
-        minFreq: validFreqs.length > 0 ? Math.min(...validFreqs) : null,
-        maxFreq: validFreqs.length > 0 ? Math.max(...validFreqs) : null,
-      });
+    const targetHives = selectedAuditHive === 'ALL'
+      ? beehiveOptions
+      : beehiveOptions.filter(h => h.deviceId === selectedAuditHive);
 
-      const parsedRows = entries
-        .filter(([, item]) => item && typeof item === 'object')
-        .map(([k, item]) => {
-          const epochMs = normalizeEpochMs(item.epoch ?? item.created_at ?? item.createdAt);
-          const freqNum = parseNumeric(item.frequency ?? item.frequency_hz);
-          const tempNum = parseNumeric(item.temperature);
-          const humNum = parseNumeric(item.humidity);
-          const recordedDate = (item.recorded_date && String(item.recorded_date).trim())
-            ? String(item.recorded_date).trim()
-            : (epochMs ? formatManilaDate(epochMs) : '');
-          const timestamp = (item.timestamp && String(item.timestamp).trim())
-            ? String(item.timestamp).trim()
-            : ((item.recorded_time && String(item.recorded_time).trim())
-                ? String(item.recorded_time).trim()
-                : (epochMs ? formatManilaTime(epochMs) : k));
-          const cond = classifyTelemetryCondition(item, freqNum);
-          const eventMeta = buildTelemetryEventSummary({
-            deviceId: (item.deviceId || item.device_id || selectedAuditHive).toString(),
-            recordedDate,
-            timestamp,
-            temp: tempNum,
-            hum: humNum,
-            freq: freqNum,
-            condition: cond,
-          });
-          return {
-            key: k,
-            epochMs,
-            recordedDate,
-            timestamp,
-            temp: tempNum,
-            hum: humNum,
-            freq: freqNum,
-            condition: eventMeta.label,
-            badgeClass: eventMeta.condInfo.badgeClass,
-            isNotableIncident: eventMeta.isNotableIncident,
-            summary: eventMeta.summary,
-          };
-        })
-        .sort((a, b) => b.epochMs - a.epochMs);
-
-      setAuditHistoryRecords(parsedRows);
-    });
-
-    return () => {
-      unsubTel();
-      unsubHist();
+    const byDeviceHist = {};
+    const rebuildHist = () => {
+      const merged = Object.values(byDeviceHist).flat().sort((a, b) => b.epochMs - a.epochMs);
+      setAuditHistoryRecords(merged);
     };
-  }, [isAdmin, selectedAuditHive]);
+
+    const unsubs = [];
+    targetHives.forEach(hive => {
+      const devId = hive.deviceId;
+      const telRef = ref(rtdb, `telemetry/${devId}`);
+      unsubs.push(onValue(telRef, (snap) => {
+        setAuditLiveTelemetryMap(prev => ({
+          ...prev,
+          [devId]: snap.exists() ? snap.val() : null,
+        }));
+      }));
+
+      const histRef = ref(rtdb, `telemetry_history/${devId}`);
+      unsubs.push(onValue(histRef, (snap) => {
+        byDeviceHist[devId] = snap.exists()
+          ? parseTelemetryHistoryEntries(snap.val(), hive)
+          : [];
+        rebuildHist();
+      }));
+    });
+
+    return () => unsubs.forEach(u => u());
+  }, [isAdmin, selectedAuditHive, beehiveOptions]);
 
   // Subscribe to history entries for the dedicated Tabular Activity & Incident Report card
   useEffect(() => {
@@ -285,57 +416,9 @@ export default function ExportView() {
       const devId = hive.deviceId;
       const histRef = ref(rtdb, `telemetry_history/${devId}`);
       return onValue(histRef, (snap) => {
-        if (!snap.exists()) {
-          byDevice[devId] = [];
-          rebuild();
-          return;
-        }
-        const data = snap.val() || {};
-        byDevice[devId] = Object.entries(data)
-          .filter(([, item]) => item && typeof item === 'object')
-          .map(([k, item]) => {
-            const epochMs = normalizeEpochMs(item.epoch ?? item.created_at ?? item.createdAt);
-            const freqNum = parseNumeric(item.frequency ?? item.frequency_hz);
-            const tempNum = parseNumeric(item.temperature);
-            const humNum = parseNumeric(item.humidity);
-            const recordedDate = (item.recorded_date && String(item.recorded_date).trim())
-              ? String(item.recorded_date).trim()
-              : (epochMs ? formatManilaDate(epochMs) : '');
-            const timestamp = (item.timestamp && String(item.timestamp).trim())
-              ? String(item.timestamp).trim()
-              : ((item.recorded_time && String(item.recorded_time).trim())
-                  ? String(item.recorded_time).trim()
-                  : (epochMs ? formatManilaTime(epochMs) : k));
-            const cond = classifyTelemetryCondition(item, freqNum);
-            const eventMeta = buildTelemetryEventSummary({
-              hiveName: hive.name,
-              deviceId: (item.deviceId || item.device_id || devId).toString(),
-              recordedDate,
-              timestamp,
-              temp: tempNum,
-              hum: humNum,
-              freq: freqNum,
-              condition: cond,
-            });
-            const monthKey = getManilaMonthKey(epochMs, recordedDate);
-            return {
-              key: `${devId}_${k}`,
-              hiveName: hive.name,
-              deviceId: devId,
-              epochMs,
-              monthKey,
-              recordedDate,
-              timestamp,
-              temp: tempNum,
-              hum: humNum,
-              freq: freqNum,
-              condition: eventMeta.label,
-              badgeClass: eventMeta.condInfo.badgeClass,
-              isNotableIncident: eventMeta.isNotableIncident,
-              summary: eventMeta.summary,
-            };
-          })
-          .filter(r => !r.monthKey || r.monthKey >= REPORT_START_MONTH);
+        byDevice[devId] = snap.exists()
+          ? parseTelemetryHistoryEntries(snap.val(), hive)
+          : [];
         rebuild();
       });
     });
@@ -343,37 +426,44 @@ export default function ExportView() {
     return () => unsubs.forEach(u => u());
   }, [isAdmin, selectedReportHive, beehiveOptions]);
 
+  const targetAuditHives = useMemo(() => {
+    if (selectedAuditHive === 'ALL') return beehiveOptions;
+    const match = beehiveOptions.filter(h => h.deviceId === selectedAuditHive);
+    return match.length > 0 ? match : beehiveOptions.slice(0, 1);
+  }, [beehiveOptions, selectedAuditHive]);
+
   const activeAuditHive = useMemo(() => {
+    if (selectedAuditHive === 'ALL') return null;
     return beehiveOptions.find(h => h.deviceId === selectedAuditHive) || beehiveOptions[0];
   }, [beehiveOptions, selectedAuditHive]);
+
+  const auditMonthOptions = useMemo(() => buildMonthOptions(auditHistoryRecords), [auditHistoryRecords]);
+
+  const monthFilteredAuditRecords = useMemo(() => {
+    if (selectedAuditMonth === 'ALL') return auditHistoryRecords;
+    return auditHistoryRecords.filter(r => r.monthKey === selectedAuditMonth);
+  }, [auditHistoryRecords, selectedAuditMonth]);
+
+  const selectedAuditRecordCount = useMemo(() => monthFilteredAuditRecords.length, [monthFilteredAuditRecords]);
+
+  const visibleAuditRows = useMemo(() => {
+    if (auditFilterMode === 'incidents') {
+      return monthFilteredAuditRecords.filter(r => r.isNotableIncident);
+    }
+    return monthFilteredAuditRecords;
+  }, [monthFilteredAuditRecords, auditFilterMode]);
+
+  const selectedAuditMonthLabel = useMemo(
+    () => formatMonthSelectionLabel(selectedAuditMonth, auditMonthOptions),
+    [selectedAuditMonth, auditMonthOptions]
+  );
 
   const activeReportHiveObj = useMemo(() => {
     if (selectedReportHive === 'ALL') return null;
     return beehiveOptions.find(h => h.deviceId === selectedReportHive) || beehiveOptions[0];
   }, [beehiveOptions, selectedReportHive]);
 
-  const reportMonthOptions = useMemo(() => {
-    const nowMonth = getManilaMonthKey(Date.now()) || '2026-12';
-    let maxMonth = nowMonth >= REPORT_START_MONTH ? nowMonth : REPORT_START_MONTH;
-    for (const r of reportHistoryRecords) {
-      if (r.monthKey && r.monthKey > maxMonth) maxMonth = r.monthKey;
-    }
-
-    const opts = [];
-    let [y, m] = REPORT_START_MONTH.split('-').map(Number);
-    const [endY, endM] = maxMonth.split('-').map(Number);
-    while (y < endY || (y === endY && m <= endM)) {
-      const key = `${y}-${String(m).padStart(2, '0')}`;
-      const count = reportHistoryRecords.filter(r => r.monthKey === key).length;
-      opts.push({ key, label: formatMonthLabel(key), count });
-      m++;
-      if (m > 12) {
-        m = 1;
-        y++;
-      }
-    }
-    return opts;
-  }, [reportHistoryRecords]);
+  const reportMonthOptions = useMemo(() => buildMonthOptions(reportHistoryRecords), [reportHistoryRecords]);
 
   const monthFilteredReportRecords = useMemo(() => {
     if (selectedReportMonth === 'ALL') return reportHistoryRecords;
@@ -604,20 +694,36 @@ export default function ExportView() {
     }
   };
 
-  // Live computed metrics for the Printable Audit Document
-  const liveTemp = parseNumeric(liveTelemetry?.temperature);
-  const liveHum = parseNumeric(liveTelemetry?.humidity);
-  const liveFreq = parseNumeric(liveTelemetry?.frequency ?? liveTelemetry?.frequency_hz);
-  const liveEpoch = normalizeEpochMs(liveTelemetry?.epoch ?? liveTelemetry?.created_at);
-  const liveDateStr = liveTelemetry?.recorded_date || (liveEpoch ? formatManilaDate(liveEpoch) : 'N/A');
-  const liveTimeStr = liveTelemetry?.timestamp || (liveEpoch ? formatManilaTime(liveEpoch) : 'N/A');
-  const liveConditionInfo = getHysteresisConditionInfo(
-    liveTelemetry?.conditionLabel || liveTelemetry?.condition,
-    liveFreq,
-    auditHistoryRecords,
-    3,
-    liveEpoch
-  );
+  // Live computed metrics per targeted beehive for Printable Audit Document (single hive or ALL)
+  const auditHiveSnapshots = useMemo(() => {
+    return targetAuditHives.map(hive => {
+      const tel = auditLiveTelemetryMap[hive.deviceId] || null;
+      const hiveHistory = auditHistoryRecords.filter(r => r.deviceId === hive.deviceId);
+      return {
+        hive,
+        metrics: computeLiveAuditMetrics(tel, hiveHistory, hive),
+      };
+    });
+  }, [targetAuditHives, auditLiveTelemetryMap, auditHistoryRecords]);
+
+  const primaryAuditSnapshot = auditHiveSnapshots[0] || {
+    hive: activeAuditHive || beehiveOptions[0] || { deviceId: selectedAuditHive, name: 'Hive 1', location: 'Honea Bee Farm, Toril, Davao City' },
+    metrics: computeLiveAuditMetrics(null, [], { deviceId: selectedAuditHive, name: 'Hive 1' }),
+  };
+
+  const latestAuditSyncTime = useMemo(() => {
+    let bestEpoch = -1;
+    let bestTime = 'N/A';
+    for (const snap of auditHiveSnapshots) {
+      if (snap.metrics.liveEpoch > bestEpoch && snap.metrics.liveTimeStr !== 'N/A') {
+        bestEpoch = snap.metrics.liveEpoch;
+        bestTime = snap.metrics.liveTimeStr;
+      } else if (bestTime === 'N/A' && snap.metrics.liveTimeStr !== 'N/A') {
+        bestTime = snap.metrics.liveTimeStr;
+      }
+    }
+    return bestTime;
+  }, [auditHiveSnapshots]);
 
   const visibleReportRows = useMemo(() => {
     if (reportFilterMode === 'incidents') {
@@ -626,26 +732,21 @@ export default function ExportView() {
     return monthFilteredReportRecords;
   }, [monthFilteredReportRecords, reportFilterMode]);
 
-  const selectedReportMonthLabel = useMemo(() => {
-    if (selectedReportMonth === 'ALL') {
-      const endLabel = reportMonthOptions.length > 0
-        ? reportMonthOptions[reportMonthOptions.length - 1].label
-        : 'December 2026';
-      return `All Months (Aug 2026 – ${endLabel})`;
-    }
-    return formatMonthLabel(selectedReportMonth);
-  }, [selectedReportMonth, reportMonthOptions]);
+  const selectedReportMonthLabel = useMemo(
+    () => formatMonthSelectionLabel(selectedReportMonth, reportMonthOptions),
+    [selectedReportMonth, reportMonthOptions]
+  );
 
   const handlePrintDocument = (mode) => {
     setPrintMode(mode);
     setTimeout(() => window.print(), 80);
   };
 
-  const handleExportTabularReportCsv = () => {
+  const exportRowsToCsv = (rowsData, filenamePrefix, slug, monthKey, monthLabel, labelForStatus) => {
     if (!isAdmin) return;
     const rows = [
       ['Hive Name', 'Device ID', 'Recorded Date', 'Timestamp', 'Temperature (C)', 'Humidity (%)', 'Pitch (Hz)', 'Status', 'Event Summary'],
-      ...visibleReportRows.map(r => [
+      ...rowsData.map(r => [
         r.hiveName,
         r.deviceId,
         r.recordedDate,
@@ -659,53 +760,263 @@ export default function ExportView() {
     ];
     const csvContent = rows.map(row => row.map(escapeCsvCell).join(',')).join('\n');
     const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-    const slug = selectedReportHive === 'ALL' ? 'ALL_HIVES' : selectedReportHive;
-    const monthSlug = selectedReportMonth === 'ALL' ? 'AUG_TO_PRESENT' : selectedReportMonth;
-    downloadCsv(`beeware_incident_report_${slug}_${monthSlug}_${todayStr}.csv`, csvContent);
-    setStatusMsg(`Exported ${visibleReportRows.length} tabular report entries (${selectedReportMonthLabel}).`);
+    const monthSlug = monthKey === 'ALL' ? 'AUG_TO_PRESENT' : monthKey;
+    downloadCsv(`${filenamePrefix}_${slug}_${monthSlug}_${todayStr}.csv`, csvContent);
+    setStatusMsg(`Exported ${rowsData.length} ${labelForStatus} (${monthLabel}).`);
     setTimeout(() => setStatusMsg(null), 4000);
   };
-  const liveConfidence = parseNumeric(liveTelemetry?.confidence);
-  const liveHealthScore = parseNumeric(liveTelemetry?.healthScore);
-  const liveFirmware = liveTelemetry?.firmware_version || '2.0.11';
-  const liveRssi = parseNumeric(liveTelemetry?.wifi_rssi);
-  const livePower = liveTelemetry?.power_source || liveTelemetry?.battery_status || 'N/A';
 
-  const tempAssessment = (() => {
-    if (liveTemp === null || liveTemp <= 0) return { label: 'Sensor Not Detected', cls: 'text-red-700' };
-    if (liveTemp <= 25.0) return { label: 'Brood Chilling Alert', cls: 'text-red-700' };
-    if (liveTemp >= 38.0) return { label: 'Overheating Alert', cls: 'text-red-700' };
-    if (liveTemp >= 32.0 && liveTemp <= 36.0) return { label: 'Optimal Brood Range', cls: 'text-emerald-800' };
-    return { label: 'Acceptable (Ambient Influenced)', cls: 'text-amber-700' };
-  })();
+  const handleExportAuditCsv = () => {
+    const slug = selectedAuditHive === 'ALL' ? 'ALL_HIVES' : selectedAuditHive;
+    exportRowsToCsv(visibleAuditRows, 'beeware_audit_report', slug, selectedAuditMonth, selectedAuditMonthLabel, 'audit report entries');
+  };
 
-  const humAssessment = (() => {
-    if (liveHum === null || liveHum <= 0) return { label: 'Sensor Not Detected', cls: 'text-red-700' };
-    if (liveHum >= 85.0) return { label: 'High Humidity Alert', cls: 'text-red-700' };
-    if (liveHum >= 50.0 && liveHum <= 75.0) return { label: 'Optimal Nest Moisture', cls: 'text-emerald-800' };
-    if (liveHum > 75.0) return { label: 'Elevated Tropical Moisture', cls: 'text-amber-700' };
-    return { label: 'Low Nest Moisture', cls: 'text-amber-700' };
-  })();
+  const handleExportTabularReportCsv = () => {
+    const slug = selectedReportHive === 'ALL' ? 'ALL_HIVES' : selectedReportHive;
+    exportRowsToCsv(visibleReportRows, 'beeware_incident_report', slug, selectedReportMonth, selectedReportMonthLabel, 'tabular report entries');
+  };
 
-  const freqAssessment = (() => {
-    if (liveFreq === null || liveFreq < 80) return { label: 'No Buzz Detected (< 80 Hz)', cls: 'text-red-700' };
-    if (liveFreq >= 300 && liveFreq < 500) return { label: 'Queenless Agitation Band', cls: 'text-red-700' };
-    if (liveFreq >= 500) return { label: 'External High-Hz Spike Guarded', cls: 'text-amber-700' };
-    return { label: 'Queenright Worker Hum', cls: 'text-emerald-800' };
-  })();
+  const renderAuditDocumentContent = ({ isPrint = false } = {}) => {
+    const { hive: primaryHive, metrics: pm } = primaryAuditSnapshot;
+    const docIdSuffix = selectedAuditHive === 'ALL' ? 'ALL-HIVES' : selectedAuditHive;
 
-  const diagnosticSummary = (() => {
-    if (!liveTelemetry) {
-      return `No live telemetry record is currently available in Firebase RTDB for ${activeAuditHive?.name || selectedAuditHive} (${selectedAuditHive}). Verify node power and Wi-Fi connectivity before printing an official audit.`;
-    }
-    if (liveConditionInfo.label === 'No Buzz Detected') {
-      return `Latest reading (${liveDateStr} ${liveTimeStr}) recorded ${liveFreq ?? 0} Hz, below the 80 Hz bee acoustic threshold. Inspect the INMP441 microphone wiring and verify active colony movement inside the brood box.`;
-    }
-    if (liveConditionInfo.label === 'Queen Absent') {
-      return `Latest reading (${liveDateStr} ${liveTimeStr}) recorded elevated fanning frequency (${liveFreq} Hz) in the 300–499 Hz queenless agitation band. Inspect brood frames promptly for queen presence or emergency queen cells.`;
-    }
-    return `Latest live reading (${liveDateStr} ${liveTimeStr}) recorded ${liveFreq} Hz dominant buzz frequency, ${liveTemp !== null ? `${liveTemp.toFixed(1)}°C` : 'N/A'} internal temperature, and ${liveHum !== null ? `${liveHum.toFixed(1)}%` : 'N/A'} relative humidity. Colony acoustics indicate ${liveConditionInfo.label}${liveHealthScore !== null ? ` (Health Score: ${liveHealthScore}%)` : ''}. Continue routine non-invasive monitoring.`;
-  })();
+    return (
+      <div className="space-y-6 font-sans text-slate-900 bg-white">
+        {/* Document Header */}
+        <div className="border-b-2 border-slate-900 pb-4 flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2">
+          <div>
+            <h1 className="text-xl font-black uppercase tracking-tight text-slate-900">
+              BeeWare Apiary Intelligence &amp; Telemetry Audit
+            </h1>
+            <p className="text-xs text-slate-600 font-medium mt-1">
+              Automated Hive Biometrics &amp; Queen Viability Compliance Record
+            </p>
+          </div>
+          <div className="sm:text-right text-xs font-mono leading-relaxed">
+            <span className="font-bold text-slate-800">DOCUMENT ID:</span> BW-AUD-{new Date().getFullYear()}-{docIdSuffix}<br />
+            <span className="font-bold text-slate-800">MONTH:</span> {selectedAuditMonthLabel}<br />
+            <span className="font-bold text-slate-800">FILTER:</span> {auditFilterMode === 'incidents' ? 'Alerts Only' : 'All Readings'}<br />
+            <span className="text-slate-500">PRINTED: {new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}</span>
+          </div>
+        </div>
+
+        {/* Station Metadata Box */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded border border-slate-300">
+          <div>
+            <span className="font-bold text-slate-700 block">Beehive &amp; Apiary Facility:</span>
+            <span>
+              {selectedAuditHive === 'ALL'
+                ? `All Registered Beehives (${auditHiveSnapshots.length})`
+                : `${primaryHive?.name || 'Hive 1'} • ${primaryHive?.location || 'Honea Bee Farm, Toril, Davao City'}`}
+            </span>
+          </div>
+          <div>
+            <span className="font-bold text-slate-700 block">Inspector / Auditor:</span>
+            <span>{currentUser?.displayName || currentUser?.email || 'Apiary Lead'} ({userRole?.toUpperCase() || 'OWNER'})</span>
+          </div>
+          <div>
+            <span className="font-bold text-slate-700 block">Primary Sensor Node{selectedAuditHive === 'ALL' ? 's' : ''}:</span>
+            <span>
+              {selectedAuditHive === 'ALL'
+                ? `${auditHiveSnapshots.map(s => s.hive.deviceId).join(', ')} (ESP32 • INMP441 16 kHz I2S • DHT22)`
+                : `${selectedAuditHive} (ESP32 • INMP441 16 kHz I2S • DHT22 • v${pm.liveFirmware})`}
+            </span>
+          </div>
+          <div>
+            <span className="font-bold text-slate-700 block">Latest Telemetry Sync:</span>
+            <span>
+              {selectedAuditHive === 'ALL'
+                ? `Latest sync across fleet: ${latestAuditSyncTime}`
+                : `${pm.liveDateStr} • ${pm.liveTimeStr} (${pm.livePower}${pm.liveRssi !== null ? ` • ${pm.liveRssi} dBm` : ''})`}
+            </span>
+          </div>
+        </div>
+
+        {/* Section 1: Live Biometrics */}
+        <div>
+          <h2 className="text-xs font-bold uppercase tracking-wider mb-2 text-slate-800">
+            1. Live Hive Colony Biometric &amp; Acoustic Telemetry Snapshot
+          </h2>
+          <div className="overflow-x-auto">
+            {selectedAuditHive === 'ALL' ? (
+              <table className="w-full text-xs border border-slate-300 text-left min-w-[600px]">
+                <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
+                  <tr>
+                    <th className="p-2 border-r border-slate-300">Beehive</th>
+                    <th className="p-2 border-r border-slate-300">Temp</th>
+                    <th className="p-2 border-r border-slate-300">RH</th>
+                    <th className="p-2 border-r border-slate-300">Dominant Pitch</th>
+                    <th className="p-2 border-r border-slate-300">Queen State</th>
+                    <th className="p-2">Assessment</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {auditHiveSnapshots.map(({ hive, metrics: m }) => (
+                    <tr key={`snap_${hive.deviceId}`}>
+                      <td className="p-2 border-r border-slate-300 font-medium">
+                        {hive.name} <span className="font-mono text-[11px] text-slate-500">({hive.deviceId})</span>
+                      </td>
+                      <td className={`p-2 border-r border-slate-300 font-mono font-bold ${m.tempAssessment.cls}`}>
+                        {m.liveTemp !== null ? `${m.liveTemp.toFixed(1)}°C` : 'N/A'}
+                      </td>
+                      <td className={`p-2 border-r border-slate-300 font-mono font-bold ${m.humAssessment.cls}`}>
+                        {m.liveHum !== null ? `${m.liveHum.toFixed(1)}%` : 'N/A'}
+                      </td>
+                      <td className="p-2 border-r border-slate-300 font-mono font-bold">
+                        {m.liveFreq !== null ? `${m.liveFreq} Hz` : 'N/A'}
+                        {m.minFreq !== null && m.maxFreq !== null ? ` (${m.minFreq}–${m.maxFreq} Hz)` : ''}
+                      </td>
+                      <td className={`p-2 border-r border-slate-300 font-bold ${m.liveConditionInfo.isAlert ? 'text-red-700' : 'text-emerald-800'}`}>
+                        {m.liveConditionInfo.label}
+                        {m.liveHealthScore !== null ? ` (${m.liveHealthScore}%)` : ''}
+                      </td>
+                      <td className="p-2 text-[11px]">
+                        {m.freqAssessment.label} • {m.tempAssessment.label}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="w-full text-xs border border-slate-300 text-left min-w-[500px]">
+                <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
+                  <tr>
+                    <th className="p-2 border-r border-slate-300">Metric Parameter</th>
+                    <th className="p-2 border-r border-slate-300">Observed Live Value</th>
+                    <th className="p-2 border-r border-slate-300">Reference Range</th>
+                    <th className="p-2">Assessment</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  <tr>
+                    <td className="p-2 border-r border-slate-300 font-medium">Brood Nest Temperature</td>
+                    <td className="p-2 border-r border-slate-300 font-mono font-bold">
+                      {pm.liveTemp !== null ? `${pm.liveTemp.toFixed(1)}°C` : 'N/A'}
+                    </td>
+                    <td className="p-2 border-r border-slate-300 font-mono">32.0°C – 36.0°C</td>
+                    <td className={`p-2 font-bold ${pm.tempAssessment.cls}`}>{pm.tempAssessment.label}</td>
+                  </tr>
+                  <tr>
+                    <td className="p-2 border-r border-slate-300 font-medium">Internal Relative Humidity</td>
+                    <td className="p-2 border-r border-slate-300 font-mono font-bold">
+                      {pm.liveHum !== null ? `${pm.liveHum.toFixed(1)}%` : 'N/A'}
+                    </td>
+                    <td className="p-2 border-r border-slate-300 font-mono">50.0% – 75.0% (Alert &ge; 85%)</td>
+                    <td className={`p-2 font-bold ${pm.humAssessment.cls}`}>{pm.humAssessment.label}</td>
+                  </tr>
+                  <tr>
+                    <td className="p-2 border-r border-slate-300 font-medium">Dominant Buzz Frequency</td>
+                    <td className="p-2 border-r border-slate-300 font-mono font-bold">
+                      {pm.liveFreq !== null ? `${pm.liveFreq} Hz` : 'N/A'}
+                      {pm.minFreq !== null && pm.maxFreq !== null
+                        ? ` (History: ${pm.minFreq}–${pm.maxFreq} Hz)`
+                        : ''}
+                    </td>
+                    <td className="p-2 border-r border-slate-300 font-mono">80 Hz – 260 Hz</td>
+                    <td className={`p-2 font-bold ${pm.freqAssessment.cls}`}>{pm.freqAssessment.label}</td>
+                  </tr>
+                  <tr>
+                    <td className="p-2 border-r border-slate-300 font-medium">Queen Viability State</td>
+                    <td className="p-2 border-r border-slate-300 font-bold">
+                      {pm.liveConditionInfo.label}
+                      {pm.liveConfidence !== null ? ` (${pm.liveConfidence}% conf.)` : ''}
+                    </td>
+                    <td className="p-2 border-r border-slate-300 font-mono">CNN / Mel-Spectrogram + 2048-pt FFT</td>
+                    <td className={`p-2 font-bold ${pm.liveConditionInfo.isAlert ? 'text-red-700' : 'text-emerald-800'}`}>
+                      {pm.liveHealthScore !== null ? `Health Score: ${pm.liveHealthScore}%` : pm.liveConditionInfo.label}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+
+        {/* Section 2: Diagnostic Action Statement */}
+        <div className="p-3.5 bg-slate-50 border border-slate-300 rounded text-xs space-y-2">
+          <span className="font-bold block text-slate-800">2. Algorithmic Diagnostics &amp; Action Assessment:</span>
+          {selectedAuditHive === 'ALL' ? (
+            <div className="space-y-1.5">
+              {auditHiveSnapshots.map(({ hive, metrics: m }) => (
+                <p key={`diag_${hive.deviceId}`} className="text-slate-700 leading-relaxed">
+                  <span className="font-semibold text-slate-900">{hive.name} ({hive.deviceId}):</span> {m.diagnosticSummary}
+                </p>
+              ))}
+            </div>
+          ) : (
+            <p className="text-slate-700 leading-relaxed">
+              {pm.diagnosticSummary}
+            </p>
+          )}
+        </div>
+
+        {/* Section 3: Chronological Tabular Telemetry & Incident Log */}
+        {(visibleAuditRows.length > 0 || !isPrint) && (
+          <div>
+            <h2 className="text-xs font-bold uppercase tracking-wider mb-2 text-slate-800">
+              3. Tabular Telemetry &amp; Incident Report ({visibleAuditRows.length} Entries)
+            </h2>
+            <table className="w-full text-[11px] border border-slate-300 text-left">
+              <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
+                <tr>
+                  <th className="p-1.5 border-r border-slate-300">Date &amp; Time</th>
+                  <th className="p-1.5 border-r border-slate-300">Temp</th>
+                  <th className="p-1.5 border-r border-slate-300">RH</th>
+                  <th className="p-1.5 border-r border-slate-300">Pitch</th>
+                  <th className="p-1.5 border-r border-slate-300">Status</th>
+                  <th className="p-1.5">Event Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {visibleAuditRows.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="text-center py-8 text-slate-400">
+                      No recorded entries match this filter.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleAuditRows.map((row) => (
+                    <tr key={`${isPrint ? 'print' : 'modal'}_aud_${row.key}_${row.epochMs}`}>
+                      <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                        {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
+                      </td>
+                      <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                        {row.temp !== null ? `${row.temp.toFixed(1)}°C` : '--'}
+                      </td>
+                      <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                        {row.hum !== null ? `${row.hum.toFixed(1)}%` : '--'}
+                      </td>
+                      <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
+                        {row.freq !== null ? `${row.freq} Hz` : '--'}
+                      </td>
+                      <td className="p-1.5 border-r border-slate-300 font-semibold whitespace-nowrap">
+                        {row.condition}
+                      </td>
+                      <td className="p-1.5">{row.summary}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Sign-Off Block */}
+        <div className="pt-8 grid grid-cols-2 gap-12 text-xs">
+          <div className="border-t border-slate-400 pt-2">
+            <span className="font-bold block">Inspected By:</span>
+            <span className="text-slate-600 font-mono">{currentUser?.displayName || currentUser?.email || 'Authorized Apiary Officer'}</span>
+            <span className="text-[10px] text-slate-400 block mt-0.5">Apiary Operations &amp; Surveillance</span>
+          </div>
+          <div className="border-t border-slate-400 pt-2">
+            <span className="font-bold block">Verified &amp; Approved By:</span>
+            <span className="text-slate-600 font-mono">Lead Research Investigator / Farm Owner</span>
+            <span className="text-[10px] text-slate-400 block mt-0.5">Capstone Research &amp; Defense Committee</span>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="p-3 sm:p-5 md:p-6 max-w-7xl mx-auto space-y-5 sm:space-y-6 min-w-0">
@@ -810,7 +1121,7 @@ export default function ExportView() {
               <div>
                 <h3 className="font-semibold text-slate-900 text-sm">Printable Audit Document</h3>
                 <p className="text-xs text-slate-500 leading-relaxed mt-1">
-                  Generate a live printout or PDF summary populated with current Firebase metrics (Last sync: {liveTimeStr}).
+                  View, filter, or print live Firebase audit summaries &amp; incident logs (Last sync: {latestAuditSyncTime} • {selectedAuditRecordCount} records).
                 </p>
               </div>
               <div className="space-y-1">
@@ -828,16 +1139,37 @@ export default function ExportView() {
                       {hive.name} ({hive.deviceId})
                     </option>
                   ))}
+                  {beehiveOptions.length > 1 && (
+                    <option value="ALL">All Registered Beehives ({beehiveOptions.length})</option>
+                  )}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="audit-month-select" className="block text-[11px] font-semibold text-slate-600">
+                  Select Month
+                </label>
+                <select
+                  id="audit-month-select"
+                  value={selectedAuditMonth}
+                  onChange={(e) => setSelectedAuditMonth(e.target.value)}
+                  className="w-full text-xs font-medium text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:bg-white transition cursor-pointer"
+                >
+                  <option value="ALL">All Months (Since Aug 2026)</option>
+                  {auditMonthOptions.map(m => (
+                    <option key={m.key} value={m.key}>
+                      {m.label} ({m.count})
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
             <button
-              onClick={() => handlePrintDocument('audit')}
+              onClick={() => setIsAuditModalOpen(true)}
               className="w-full py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-medium transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print / PDF Document</span>
+              <span>View / Print Document</span>
             </button>
           </div>
 
@@ -906,6 +1238,102 @@ export default function ExportView() {
           </div>
         </div>
       </div>
+
+      {/* ================= PRINTABLE AUDIT DOCUMENT MODAL ================= */}
+      {isAuditModalOpen && (
+        <div className="print:hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Printer className="w-4 h-4 text-slate-700 shrink-0" />
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                    Printable Audit Document •{' '}
+                    {selectedAuditHive === 'ALL'
+                      ? `All Registered Beehives (${beehiveOptions.length})`
+                      : `${activeAuditHive?.name || selectedAuditHive} (${selectedAuditHive})`}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {selectedAuditMonthLabel} • Live biometrics &amp; timestamped audit log ({visibleAuditRows.length} entries shown)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  aria-label="Filter audit document month"
+                  value={selectedAuditMonth}
+                  onChange={(e) => setSelectedAuditMonth(e.target.value)}
+                  className="text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-amber-500/30 cursor-pointer"
+                >
+                  <option value="ALL">All Months (Since Aug 2026)</option>
+                  {auditMonthOptions.map(m => (
+                    <option key={m.key} value={m.key}>
+                      {m.label} ({m.count})
+                    </option>
+                  ))}
+                </select>
+
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setAuditFilterMode('all')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                      auditFilterMode === 'all'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    All Readings ({monthFilteredAuditRecords.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuditFilterMode('incidents')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition cursor-pointer ${
+                      auditFilterMode === 'incidents'
+                        ? 'bg-red-600 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Alerts Only ({monthFilteredAuditRecords.filter(r => r.isNotableIncident).length})
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportAuditCsv}
+                  className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-medium transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Export CSV</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handlePrintDocument('audit')}
+                  className="px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-medium transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3 h-3" />
+                  <span>Print / PDF</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsAuditModalOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-y-auto flex-1 p-5 sm:p-6 bg-white">
+              {renderAuditDocumentContent({ isPrint: false })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ================= TABULAR REPORT MODAL ================= */}
       {isReportModalOpen && (
@@ -1106,167 +1534,7 @@ export default function ExportView() {
             </table>
           </>
         ) : (
-          <>
-        {/* Document Header */}
-        <div className="border-b-2 border-slate-900 pb-4 flex justify-between items-start">
-          <div>
-            <h1 className="text-xl font-black uppercase tracking-tight text-slate-900">
-              BeeWare Apiary Intelligence & Telemetry Audit
-            </h1>
-            <p className="text-xs text-slate-600 font-medium mt-1">
-              Automated Hive Biometrics & Queen Viability Compliance Record
-            </p>
-          </div>
-          <div className="text-right text-xs font-mono">
-            <span className="font-bold text-slate-800">DOCUMENT ID:</span> BW-AUD-{new Date().getFullYear()}-{selectedAuditHive}<br />
-            <span className="text-slate-500">PRINTED: {new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}</span>
-          </div>
-        </div>
-
-        {/* Station Metadata Box */}
-        <div className="grid grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded border border-slate-300">
-          <div>
-            <span className="font-bold text-slate-700 block">Beehive & Apiary Facility:</span>
-            <span>{activeAuditHive?.name || 'Hive 1'} • {activeAuditHive?.location || 'Honea Bee Farm, Toril, Davao City'}</span>
-          </div>
-          <div>
-            <span className="font-bold text-slate-700 block">Inspector / Auditor:</span>
-            <span>{currentUser?.displayName || currentUser?.email || 'Apiary Lead'} ({userRole?.toUpperCase() || 'OWNER'})</span>
-          </div>
-          <div>
-            <span className="font-bold text-slate-700 block">Primary Sensor Node:</span>
-            <span>{selectedAuditHive} (ESP32 • INMP441 16 kHz I2S • DHT22 • v{liveFirmware})</span>
-          </div>
-          <div>
-            <span className="font-bold text-slate-700 block">Latest Telemetry Sync:</span>
-            <span>{liveDateStr} • {liveTimeStr} ({livePower}{liveRssi !== null ? ` • ${liveRssi} dBm` : ''})</span>
-          </div>
-        </div>
-
-        {/* Biometrics Table */}
-        <div>
-          <h2 className="text-xs font-bold uppercase tracking-wider mb-2 text-slate-800">
-            1. Live Hive Colony Biometric & Acoustic Telemetry Snapshot
-          </h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs border border-slate-300 text-left min-w-[500px]">
-              <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
-                <tr>
-                  <th className="p-2 border-r border-slate-300">Metric Parameter</th>
-                  <th className="p-2 border-r border-slate-300">Observed Live Value</th>
-                  <th className="p-2 border-r border-slate-300">Reference Range</th>
-                  <th className="p-2">Assessment</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                <tr>
-                  <td className="p-2 border-r border-slate-300 font-medium">Brood Nest Temperature</td>
-                  <td className="p-2 border-r border-slate-300 font-mono font-bold">
-                    {liveTemp !== null ? `${liveTemp.toFixed(1)}°C` : 'N/A'}
-                  </td>
-                  <td className="p-2 border-r border-slate-300 font-mono">32.0°C – 36.0°C</td>
-                  <td className={`p-2 font-bold ${tempAssessment.cls}`}>{tempAssessment.label}</td>
-                </tr>
-                <tr>
-                  <td className="p-2 border-r border-slate-300 font-medium">Internal Relative Humidity</td>
-                  <td className="p-2 border-r border-slate-300 font-mono font-bold">
-                    {liveHum !== null ? `${liveHum.toFixed(1)}%` : 'N/A'}
-                  </td>
-                  <td className="p-2 border-r border-slate-300 font-mono">50.0% – 75.0% (Alert &ge; 85%)</td>
-                  <td className={`p-2 font-bold ${humAssessment.cls}`}>{humAssessment.label}</td>
-                </tr>
-                <tr>
-                  <td className="p-2 border-r border-slate-300 font-medium">Dominant Buzz Frequency</td>
-                  <td className="p-2 border-r border-slate-300 font-mono font-bold">
-                    {liveFreq !== null ? `${liveFreq} Hz` : 'N/A'}
-                    {auditHistoryStats.minFreq !== null && auditHistoryStats.maxFreq !== null
-                      ? ` (History: ${auditHistoryStats.minFreq}–${auditHistoryStats.maxFreq} Hz)`
-                      : ''}
-                  </td>
-                  <td className="p-2 border-r border-slate-300 font-mono">80 Hz – 260 Hz</td>
-                  <td className={`p-2 font-bold ${freqAssessment.cls}`}>{freqAssessment.label}</td>
-                </tr>
-                <tr>
-                  <td className="p-2 border-r border-slate-300 font-medium">Queen Viability State</td>
-                  <td className="p-2 border-r border-slate-300 font-bold">
-                    {liveConditionInfo.label}
-                    {liveConfidence !== null ? ` (${liveConfidence}% conf.)` : ''}
-                  </td>
-                  <td className="p-2 border-r border-slate-300 font-mono">CNN / Mel-Spectrogram + 2048-pt FFT</td>
-                  <td className={`p-2 font-bold ${liveConditionInfo.isAlert ? 'text-red-700' : 'text-emerald-800'}`}>
-                    {liveHealthScore !== null ? `Health Score: ${liveHealthScore}%` : liveConditionInfo.label}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Diagnostic Action Statement */}
-        <div className="p-3.5 bg-slate-50 border border-slate-300 rounded text-xs space-y-1.5">
-          <span className="font-bold block text-slate-800">2. Algorithmic Diagnostics & Action Assessment:</span>
-          <p className="text-slate-700 leading-relaxed">
-            {diagnosticSummary}
-          </p>
-        </div>
-
-        {/* Chronological Tabular Incident Log */}
-        {visibleReportRows.length > 0 && (
-          <div>
-            <h2 className="text-xs font-bold uppercase tracking-wider mb-2 text-slate-800">
-              3. Tabular Telemetry &amp; Incident Report ({visibleReportRows.length} Entries)
-            </h2>
-            <table className="w-full text-[11px] border border-slate-300 text-left">
-              <thead className="bg-slate-100 border-b border-slate-300 font-semibold text-slate-800">
-                <tr>
-                  <th className="p-1.5 border-r border-slate-300">Date &amp; Time</th>
-                  <th className="p-1.5 border-r border-slate-300">Temp</th>
-                  <th className="p-1.5 border-r border-slate-300">RH</th>
-                  <th className="p-1.5 border-r border-slate-300">Pitch</th>
-                  <th className="p-1.5 border-r border-slate-300">Status</th>
-                  <th className="p-1.5">Event Summary</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {visibleReportRows.map((row) => (
-                  <tr key={`print_${row.key}_${row.epochMs}`}>
-                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
-                      {row.recordedDate ? `${row.recordedDate} · ` : ''}{row.timestamp}
-                    </td>
-                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
-                      {row.temp !== null ? `${row.temp.toFixed(1)}°C` : '--'}
-                    </td>
-                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
-                      {row.hum !== null ? `${row.hum.toFixed(1)}%` : '--'}
-                    </td>
-                    <td className="p-1.5 border-r border-slate-300 font-mono whitespace-nowrap">
-                      {row.freq !== null ? `${row.freq} Hz` : '--'}
-                    </td>
-                    <td className="p-1.5 border-r border-slate-300 font-semibold whitespace-nowrap">
-                      {row.condition}
-                    </td>
-                    <td className="p-1.5">{row.summary}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Sign-Off Block */}
-        <div className="pt-8 grid grid-cols-2 gap-12 text-xs">
-          <div className="border-t border-slate-400 pt-2">
-            <span className="font-bold block">Inspected By:</span>
-            <span className="text-slate-600 font-mono">{currentUser?.displayName || currentUser?.email || 'Authorized Apiary Officer'}</span>
-            <span className="text-[10px] text-slate-400 block mt-0.5">Apiary Operations & Surveillance</span>
-          </div>
-          <div className="border-t border-slate-400 pt-2">
-            <span className="font-bold block">Verified & Approved By:</span>
-            <span className="text-slate-600 font-mono">Lead Research Investigator / Farm Owner</span>
-            <span className="text-[10px] text-slate-400 block mt-0.5">Capstone Research & Defense Committee</span>
-          </div>
-        </div>
-          </>
+          renderAuditDocumentContent({ isPrint: true })
         )}
       </div>
     </div>
